@@ -1,0 +1,118 @@
+{
+  "version": 1,
+  "comment": "模型清单：只登记元数据与哈希，不包含权重。scripts/fetch_models.py 依据本清单下载并校验 sha256。模型许可证独立于代码，须逐个核对来源与用途（调研 §08、三端适配方案 §07）。",
+  "models": [
+    {
+      "id": "decoder-epoch-99-avg-1.int8.onnx",
+      "path": "zipformer/decoder-epoch-99-avg-1.int8.onnx",
+      "url": "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20/resolve/98590b7ed6443e77b714204da2757d75e1a642f4/decoder-epoch-99-avg-1.int8.onnx",
+      "sha256": "1a70c593d71e53f023f5f55b0b4cfff5055abb786ee3992e5f63dc2e273cc4fa",
+      "size_bytes": 13091040,
+      "license": "Apache-2.0",
+      "revision": "98590b7ed6443e77b714204da2757d75e1a642f4",
+      "status": "ready"
+    },
+    {
+      "id": "encoder-epoch-99-avg-1.int8.onnx",
+      "path": "zipformer/encoder-epoch-99-avg-1.int8.onnx",
+      "url": "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20/resolve/98590b7ed6443e77b714204da2757d75e1a642f4/encoder-epoch-99-avg-1.int8.onnx",
+      "sha256": "8fa764187a261844f859d7143ebaa563af5d10adfece4c18a8f414c88cba2a9b",
+      "size_bytes": 181895032,
+      "license": "Apache-2.0",
+      "revision": "98590b7ed6443e77b714204da2757d75e1a642f4",
+      "status": "ready"
+    },
+    {
+      "id": "joiner-epoch-99-avg-1.int8.onnx",
+      "path": "zipformer/joiner-epoch-99-avg-1.int8.onnx",
+      "url": "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20/resolve/98590b7ed6443e77b714204da2757d75e1a642f4/joiner-epoch-99-avg-1.int8.onnx",
+      "sha256": "1ed689c5ed19dbaa725d9d191bb4822b5f4855a39e1ffd28cbc1f340d25b2ee0",
+      "size_bytes": 3228404,
+      "license": "Apache-2.0",
+      "revision": "98590b7ed6443e77b714204da2757d75e1a642f4",
+      "status": "ready"
+    },
+    {
+      "id": "tokens.txt",
+      "path": "zipformer/tokens.txt",
+      "url": "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20/resolve/98590b7ed6443e77b714204da2757d75e1a642f4/tokens.txt",
+      "sha256": "a8e0e4ec53810e433789b54a5c0134a7eaa2ffca595a6334d54c00da858841d3",
+      "size_bytes": 56317,
+      "license": "Apache-2.0",
+      "revision": "98590b7ed6443e77b714204da2757d75e1a642f4",
+      "status": "ready"
+    },
+    {
+      "id": "silero-vad",
+      "path": "silero_vad.onnx",
+      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx",
+      "sha256": "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6",
+      "size_bytes": 643854,
+      "license": "MIT",
+      "status": "ready"
+    },
+    {
+      "id": "bge-small-zh-v1.5",
+      "kind": "embedding",
+      "milestone": "M1.6",
+      "path": "embedding/bge-small-zh-v1.5",
+      "pack": "tar.gz",
+      "url": "",
+      "sha256": "pending-m1.6",
+      "license": "MIT",
+      "size_bytes": 0,
+      "status": "pending",
+      "note": "中文 embedding（512 维），本地 RAG 用。"
+    },
+    {
+      "id": "wav2vec2-zh-config.json",
+      "path": "alignment-zh/config.json",
+      "url": "https://huggingface.co/jonatasgrosman/wav2vec2-large-xlsr-53-chinese-zh-cn/resolve/99ccb2737be22b8bb50dcfcc39ad4d567fb90cfd/config.json",
+      "sha256": "9af98614e322a5300c75605227d93c98af0c8f78754aba1dfc279166688afddd",
+      "size_bytes": 1567,
+      "license": "Apache-2.0",
+      "status": "ready",
+      "revision": "99ccb2737be22b8bb50dcfcc39ad4d567fb90cfd"
+    },
+    {
+      "id": "wav2vec2-zh-preprocessor_config.json",
+      "path": "alignment-zh/preprocessor_config.json",
+      "url": "https://huggingface.co/jonatasgrosman/wav2vec2-large-xlsr-53-chinese-zh-cn/resolve/99ccb2737be22b8bb50dcfcc39ad4d567fb90cfd/preprocessor_config.json",
+      "sha256": "c403ce09975b90dff0dd8302c42d422e9de1f166cd7772df23490069893cb0cf",
+      "size_bytes": 158,
+      "license": "Apache-2.0",
+      "status": "ready",
+      "revision": "99ccb2737be22b8bb50dcfcc39ad4d567fb90cfd"
+    },
+    {
+      "id": "wav2vec2-zh-pytorch_model.bin",
+      "path": "alignment-zh/pytorch_model.bin",
+      "url": "https://huggingface.co/jonatasgrosman/wav2vec2-large-xlsr-53-chinese-zh-cn/resolve/99ccb2737be22b8bb50dcfcc39ad4d567fb90cfd/pytorch_model.bin",
+      "sha256": "de031fd4b29e0c0667e5346450fadfe1326c89936b888b59c4ede608db763ee4",
+      "size_bytes": 1276296151,
+      "license": "Apache-2.0",
+      "status": "ready",
+      "revision": "99ccb2737be22b8bb50dcfcc39ad4d567fb90cfd"
+    },
+    {
+      "id": "wav2vec2-zh-special_tokens_map.json",
+      "path": "alignment-zh/special_tokens_map.json",
+      "url": "https://huggingface.co/jonatasgrosman/wav2vec2-large-xlsr-53-chinese-zh-cn/resolve/99ccb2737be22b8bb50dcfcc39ad4d567fb90cfd/special_tokens_map.json",
+      "sha256": "bb7068de1150661a10b55f9e4b12a0e77af8bf91f5e45e1b58afaf1d0e17f675",
+      "size_bytes": 85,
+      "license": "Apache-2.0",
+      "status": "ready",
+      "revision": "99ccb2737be22b8bb50dcfcc39ad4d567fb90cfd"
+    },
+    {
+      "id": "wav2vec2-zh-vocab.json",
+      "path": "alignment-zh/vocab.json",
+      "url": "https://huggingface.co/jonatasgrosman/wav2vec2-large-xlsr-53-chinese-zh-cn/resolve/99ccb2737be22b8bb50dcfcc39ad4d567fb90cfd/vocab.json",
+      "sha256": "33fea3444869c2cd2433f59da079b04ce91515f946d21fe1b0ff3825398bcec7",
+      "size_bytes": 44357,
+      "license": "Apache-2.0",
+      "status": "ready",
+      "revision": "99ccb2737be22b8bb50dcfcc39ad4d567fb90cfd"
+    }
+  ]
+}

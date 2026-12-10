@@ -1,0 +1,14 @@
+{
+  "bundle": {
+    "resources": {
+      "../../../../models/zipformer/decoder-epoch-99-avg-1.int8.onnx": "models/zipformer/decoder-epoch-99-avg-1.int8.onnx",
+      "../../../../models/zipformer/encoder-epoch-99-avg-1.int8.onnx": "models/zipformer/encoder-epoch-99-avg-1.int8.onnx",
+      "../../../../models/zipformer/joiner-epoch-99-avg-1.int8.onnx": "models/zipformer/joiner-epoch-99-avg-1.int8.onnx",
+      "../../../../models/zipformer/tokens.txt": "models/zipformer/tokens.txt",
+      "../../../../models/silero_vad.onnx": "models/silero_vad.onnx",
+      "../../../../models/alignment-zh/": "models/alignment-zh/",
+      "../../../../alignment-runtime/": "alignment-runtime/",
+      "../../../../scripts/align_worker.py": "scripts/align_worker.py"
+    }
+  }
+}

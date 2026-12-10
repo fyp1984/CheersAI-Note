@@ -1,0 +1,7 @@
+{
+  "bundle": {
+    "resources": {
+      "../../../../scripts/align_worker.py": "scripts/align_worker.py"
+    }
+  }
+}

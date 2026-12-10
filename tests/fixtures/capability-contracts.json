@@ -1,0 +1,96 @@
+{
+  "version": 1,
+  "comment": "平台能力行为契约。桌面端（Rust 单测）与移动端（后续 JNI/Swift 测试）跑同一份 fixture，防止平台实现漂移。expected 为 CapabilityProfile 的序列化形式，expected_level 为其推导出的能力等级。单一真相源：02_方案/02. 三端适配方案.md §01。",
+  "cases": [
+    {
+      "platform": "macos",
+      "expected_level": "l0_full",
+      "expected": {
+        "platform": "macos",
+        "microphone": true,
+        "system_audio": "full",
+        "can_record_call": false,
+        "background_capture": "allowed",
+        "screen_share_invisible": true,
+        "word_level_alignment": true,
+        "local_rag": true,
+        "biometric_unlock": true
+      }
+    },
+    {
+      "platform": "windows",
+      "expected_level": "l0_full",
+      "expected": {
+        "platform": "windows",
+        "microphone": true,
+        "system_audio": "full",
+        "can_record_call": false,
+        "background_capture": "allowed",
+        "screen_share_invisible": true,
+        "word_level_alignment": true,
+        "local_rag": true,
+        "biometric_unlock": true
+      }
+    },
+    {
+      "platform": "linux",
+      "expected_level": "l1_offline",
+      "expected": {
+        "platform": "linux",
+        "microphone": true,
+        "system_audio": "partial",
+        "can_record_call": false,
+        "background_capture": "allowed",
+        "screen_share_invisible": false,
+        "word_level_alignment": true,
+        "local_rag": true,
+        "biometric_unlock": false
+      }
+    },
+    {
+      "platform": "android",
+      "expected_level": "l1_offline",
+      "expected": {
+        "platform": "android",
+        "microphone": true,
+        "system_audio": "partial",
+        "can_record_call": false,
+        "background_capture": "allowed",
+        "screen_share_invisible": false,
+        "word_level_alignment": false,
+        "local_rag": true,
+        "biometric_unlock": true
+      }
+    },
+    {
+      "platform": "ios",
+      "expected_level": "l1_offline",
+      "expected": {
+        "platform": "ios",
+        "microphone": true,
+        "system_audio": "none",
+        "can_record_call": false,
+        "background_capture": "restricted",
+        "screen_share_invisible": false,
+        "word_level_alignment": false,
+        "local_rag": true,
+        "biometric_unlock": true
+      }
+    },
+    {
+      "platform": "unknown",
+      "expected_level": "l1_offline",
+      "expected": {
+        "platform": "unknown",
+        "microphone": true,
+        "system_audio": "none",
+        "can_record_call": false,
+        "background_capture": "restricted",
+        "screen_share_invisible": false,
+        "word_level_alignment": false,
+        "local_rag": true,
+        "biometric_unlock": false
+      }
+    }
+  ]
+}

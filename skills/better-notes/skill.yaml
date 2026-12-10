@@ -1,0 +1,24 @@
+# Skill 包：Better Notes
+#
+# 说明：遵循项目《目录和文件管理规范》与 Better Notes 点式编号规则，
+# 决定归档产物（Markdown + 附件）的命名与结构。内容与格式层，不是新功能。
+# 出域：Skill 一律不得声明出域权限，任何出域仍走内核零。
+id: better-notes
+name: Better Notes
+version: 1.0.0
+locale: zh-CN
+triggers:
+  - on_manual
+  - on_archive
+format: markdown
+depends_on:
+  - kernel_2
+requires_outbound: false   # 固定为 false，不可覆盖
+prompts:
+  archive: prompts/archive.md
+naming:
+  primary_pattern: "NN. 短词：说明"      # 全角冒号；NN 为阅读顺序编号
+  alternate_pattern: "YYMMDD-主题"        # 无项目上下文时
+  confidence_confirm_threshold: 0.9       # 低于该置信度交人工确认
+  media_dir: assets
+tools: []

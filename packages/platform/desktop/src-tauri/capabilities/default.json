@@ -1,0 +1,12 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "主窗口的最小权限集合（最小权限原则，见技术架构设计 §05.4）。M1.1 仅需 core 基础能力；麦克风 / fs / clipboard 权限在后续里程碑按需追加。",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:default",
+    "dialog:default"
+  ]
+}

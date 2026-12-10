@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>NSMicrophoneUsageDescription</key><string>仅在你启用麦克风后采集我方声音，用于本机转写。</string>
+<key>NSAudioCaptureUsageDescription</key><string>采集系统播放的会议声音，用于本机转写。</string>
+</dict></plist>

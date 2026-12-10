@@ -1,0 +1,16 @@
+{
+  "name": "cheersai-note",
+  "version": "0.1.0",
+  "private": true,
+  "description": "CheersAI Note — 记录轻松，隐私安心，提问副驾。",
+  "packageManager": "pnpm@10.32.1",
+  "scripts": {
+    "dev": "pnpm -C packages/platform/desktop dev",
+    "build:ui": "pnpm -C packages/platform/desktop build",
+    "typecheck": "pnpm -C packages/platform/desktop typecheck",
+    "tauri": "pnpm -C packages/platform/desktop tauri"
+  },
+  "devDependencies": {
+    "playwright": "1.65.2"
+  }
+}

@@ -1,0 +1,33 @@
+# CheersAI Note — Cargo 工作区
+#
+# 单一来源：`02_方案/02. 三端适配方案.md` §02 的 packages/ 结构。
+# `packages/core` 为纯业务内核（零平台依赖）；桌面壳在 `packages/platform/desktop/src-tauri`。
+# 移动端（android/ios）后续以薄 JNI/Swift Bridge 复用同一份 core。
+
+[workspace]
+resolver = "2"
+members = [
+    "packages/core",
+    "packages/platform/desktop/src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+authors = ["CheersAI Note contributors"]
+repository = "https://github.com/fyp1984/CheersAI-Note"
+homepage = "https://github.com/fyp1984/CheersAI-Note"
+rust-version = "1.77"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

@@ -1,0 +1,11 @@
+{
+  "audio_url": "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20/resolve/98590b7ed6443e77b714204da2757d75e1a642f4/test_wavs/1.wav",
+  "sha256": "8bfb42c963e623ebab31b81ff4404867d07d3102507c87ac14577c4c61663b8c",
+  "reference_url": "https://k2-fsa.github.io/sherpa/onnx/pretrained_models/online-transducer/zipformer-transducer-models.html",
+  "expected_fragments": [
+    "第一种",
+    "第二种",
+    "ALWAYS"
+  ],
+  "start_offset_ms": 1370
+}

@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: rust (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: fmt
+        run: cargo fmt --all -- --check
+      - name: clippy (core)
+        run: cargo clippy -p cheersai-note-core --all-targets -- -D warnings
+      - name: test (core, 含平台能力契约测试)
+        run: cargo test -p cheersai-note-core
+
+  frontend:
+    name: frontend typecheck & build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.32.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - run: pnpm install
+      - name: typecheck
+        run: pnpm -C packages/platform/desktop run typecheck
+      - name: build
+        run: pnpm -C packages/platform/desktop run build
+
+  desktop-check:
+    name: desktop cargo check (${{ matrix.os }})
+    strategy:
+      matrix:
+        os: [macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.32.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - uses: Swatinem/rust-cache@v2
+      - run: pnpm install
+      - name: 准备占位图标与前端产物（generate_context 需要 icons/ 与 dist/）
+        run: |
+          bash scripts/ensure_icons.sh
+          pnpm -C packages/platform/desktop run build
+      - name: 检查桌面转写类型
+        run: pnpm -C packages/platform/desktop typecheck
+      - name: cargo check (desktop)
+        run: cargo check --locked -p cheersai-note-desktop
+      - name: 中文语音与双路隔离回归
+        run: python3 scripts/test_streaming.py
+
+  brand-guard:
+    name: 联名品牌表述守卫
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 禁止未授权联名品牌表述
+        run: |
+          set -euo pipefail
+          term="$(printf '%s' '一堂')$(printf ' %s' 'native')"
+          if git grep -nI -F "$term" -- . ':!.git'; then
+            echo "::error::检测到未授权联名品牌表述，请移除后再提交（PRD 09.7）。"
+            exit 1
+          fi
+          echo "OK：未发现未授权联名品牌表述。"

@@ -1,0 +1,465 @@
+//! # 内核三：智能提问与互动启发（M1.6）
+//!
+//! 触发判定（含糊表述 / 未验证说法 / 逻辑跳跃 / 遗漏议题）→ 苏格拉底六类
+//! （澄清/假设/证据/视角/后果/元认知）× 多视角生成 → **引用硬约束** →
+//! `source_refs` 为空或回指不到 block 的问题一律丢弃 → 推送（自动 / 手动）。
+//!
+//! PRD §02.3：问题必须来自现场内容，指不回去就不显示；手动三视角 < 3s。
+
+use crate::{
+    knowledge::KnowledgeIndex,
+    live_doc::TranscribedBlock,
+    summary::SourceRef,
+};
+use serde::{Deserialize, Serialize};
+
+/// 苏格拉底六类（PRD §02.3.1）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuestionCategory {
+    Clarify,
+    Assumption,
+    Evidence,
+    Perspective,
+    Consequence,
+    Metacognition,
+}
+
+impl QuestionCategory {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Clarify => "澄清",
+            Self::Assumption => "假设",
+            Self::Evidence => "证据",
+            Self::Perspective => "视角",
+            Self::Consequence => "后果",
+            Self::Metacognition => "元认知",
+        }
+    }
+    pub const ALL: [Self; 6] = [
+        Self::Clarify,
+        Self::Assumption,
+        Self::Evidence,
+        Self::Perspective,
+        Self::Consequence,
+        Self::Metacognition,
+    ];
+}
+
+/// 多视角（PRD §02.3.2）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Perspective {
+    Host,
+    Contrarian,
+    Novice,
+    Expert,
+    Stakeholder,
+}
+
+impl Perspective {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Host => "主持人",
+            Self::Contrarian => "反方",
+            Self::Novice => "新手",
+            Self::Expert => "领域专家",
+            Self::Stakeholder => "利益相关方",
+        }
+    }
+    pub const ALL: [Self; 5] = [
+        Self::Host,
+        Self::Contrarian,
+        Self::Novice,
+        Self::Expert,
+        Self::Stakeholder,
+    ];
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CopilotQuestion {
+    pub id: String,
+    pub category: QuestionCategory,
+    pub perspective: Perspective,
+    pub text: String,
+    /// 硬约束：模型生成的必须非空且可回指到原话或资料。
+    pub source_refs: Vec<SourceRef>,
+    /// EV-18：来源标记。手动问题可无 source_refs，但必须标 manual。
+    #[serde(default)]
+    pub origin: QuestionOrigin,
+}
+
+/// 问题来源（CR-005 EV-18）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum QuestionOrigin {
+    /// 模型生成：必须守引用硬约束。
+    #[default]
+    Model,
+    /// 用户手动添加/编辑：可无引用，用户自担。
+    Manual,
+}
+
+/// 待用问题清单（模型挑选 + 手动增删，会话级持久化）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionList {
+    pub pending: Vec<CopilotQuestion>,
+}
+
+impl QuestionList {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 从模型结果中挑选一条入待用（保留引用硬约束）。
+    pub fn add_model(&mut self, q: CopilotQuestion) -> Result<(), String> {
+        if q.source_refs.is_empty() {
+            return Err("模型问题无引用，不得入待用列表".into());
+        }
+        if self.pending.iter().any(|x| x.id == q.id) {
+            return Ok(());
+        }
+        self.pending.push(q);
+        Ok(())
+    }
+
+    /// 手动添加问题（可无引用，但标 origin=manual）。
+    pub fn add_manual(&mut self, text: String, category: QuestionCategory) {
+        let id = format!("manual-{}", self.pending.len());
+        self.pending.push(CopilotQuestion {
+            id,
+            category,
+            perspective: Perspective::Host,
+            text,
+            source_refs: Vec::new(),
+            origin: QuestionOrigin::Manual,
+        });
+    }
+
+    pub fn remove(&mut self, id: &str) -> bool {
+        if let Some(pos) = self.pending.iter().position(|q| q.id == id) {
+            self.pending.remove(pos);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TriggerKind {
+    Vague,
+    Unverified,
+    Leap,
+    MissingTopic,
+}
+
+impl TriggerKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Vague => "含糊表述",
+            Self::Unverified => "未验证说法",
+            Self::Leap => "逻辑跳跃",
+            Self::MissingTopic => "遗漏议题",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TriggerSignal {
+    pub block_index: usize,
+    pub kind: TriggerKind,
+    pub evidence: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Auto,
+    Manual,
+}
+
+#[derive(Debug, Clone)]
+pub struct QuestionConfig {
+    pub top_n: usize,
+    pub trigger_enabled: bool,
+}
+
+impl Default for QuestionConfig {
+    fn default() -> Self {
+        Self {
+            top_n: 6,
+            trigger_enabled: true,
+        }
+    }
+}
+
+pub struct QuestionEngine {
+    cfg: QuestionConfig,
+}
+
+impl Default for QuestionEngine {
+    fn default() -> Self {
+        Self::new(QuestionConfig::default())
+    }
+}
+
+impl QuestionEngine {
+    pub fn new(cfg: QuestionConfig) -> Self {
+        Self { cfg }
+    }
+
+    /// 用预置 Skill 内容配置构造：提问上限来自 Skill 提示词（默认 6 条）。
+    pub fn with_content(content: &crate::content::ContentConfig) -> Self {
+        Self {
+            cfg: QuestionConfig {
+                top_n: content.max_questions,
+                trigger_enabled: true,
+            },
+        }
+    }
+
+    /// 时机控制（PRD §02.3.6）：只识别四类值得问的信号。
+    pub fn detect_triggers(&self, blocks: &[TranscribedBlock]) -> Vec<TriggerSignal> {
+        let has = |text: &str, words: &[&str]| words.iter().any(|w| text.contains(w));
+        let mut out = Vec::new();
+        for (i, block) in blocks.iter().enumerate() {
+            if !block.finalized {
+                continue;
+            }
+            let text = &block.text;
+            if has(text, &["大概", "可能", "差不多", "应该", "也许", "某种", "尽快"]) {
+                out.push(TriggerSignal {
+                    block_index: i,
+                    kind: TriggerKind::Vague,
+                    evidence: text.clone(),
+                });
+            } else if has(
+                text,
+                &["大家都", "肯定", "一定", "据说", "业内都", "所有人都", "绝对"],
+            ) {
+                out.push(TriggerSignal {
+                    block_index: i,
+                    kind: TriggerKind::Unverified,
+                    evidence: text.clone(),
+                });
+            } else if has(text, &["所以", "因此", "那就", "直接", "顺理成章"]) {
+                out.push(TriggerSignal {
+                    block_index: i,
+                    kind: TriggerKind::Leap,
+                    evidence: text.clone(),
+                });
+            } else if has(text, &["还有", "另外", "没提", "漏了", "别忘了", "待补充"]) {
+                out.push(TriggerSignal {
+                    block_index: i,
+                    kind: TriggerKind::MissingTopic,
+                    evidence: text.clone(),
+                });
+            }
+        }
+        out
+    }
+
+    /// 生成问题。Auto 仅用有触发信号的 block；Manual 用最近全部 block。
+    /// 每个问题都携带 source_refs，最后统一做引用硬约束过滤。
+    pub fn suggest(
+        &self,
+        blocks: &[TranscribedBlock],
+        index: &KnowledgeIndex,
+        mode: Mode,
+        perspective: Option<Perspective>,
+    ) -> Vec<CopilotQuestion> {
+        let triggers = self.detect_triggers(blocks);
+        let targets: Vec<usize> = match mode {
+            Mode::Auto if self.cfg.trigger_enabled => triggers
+                .iter()
+                .map(|t| t.block_index)
+                .filter(|i| *i < blocks.len())
+                .collect(),
+            _ => (0..blocks.len()).collect(),
+        };
+
+        let mut questions = Vec::new();
+        for &i in &targets {
+            let block = &blocks[i];
+            let quote = core_quote(&block.text);
+            let ref_ = SourceRef {
+                block_index: i,
+                anchor: block.anchor,
+                quote: quote.clone(),
+            };
+            let views = match perspective {
+                Some(p) => vec![p],
+                None => vec![Perspective::Host],
+            };
+            for view in views {
+                for (n, category) in QuestionCategory::ALL.iter().enumerate() {
+                    let text = format_question(*category, view, &quote);
+                    questions.push(CopilotQuestion {
+                        id: format!("q-{i}-{n}-{}", view.label()),
+                        category: *category,
+                        perspective: view,
+                        text,
+                        source_refs: vec![ref_.clone()],
+                        origin: QuestionOrigin::Model,
+                    });
+                }
+            }
+        }
+
+        // 资料检索命中也作为问题来源，回填 doc_id/chunk_index 到引用（pinned block）。
+        for chunk in index.search(&blocks_first_text(blocks), 2) {
+            if chunk.chunk_index >= blocks.len() {
+                continue;
+            }
+            questions.push(CopilotQuestion {
+                id: format!("q-doc-{}-{}", chunk.doc_id, chunk.chunk_index),
+                category: QuestionCategory::Evidence,
+                perspective: Perspective::Host,
+                text: format!("资料《{}》里关于「{}」的依据是什么？", chunk.doc_id, core_quote(&chunk.text)),
+                source_refs: vec![SourceRef {
+                    block_index: chunk.chunk_index,
+                    anchor: chunk.anchor,
+                    quote: chunk.text.clone(),
+                }],
+                origin: QuestionOrigin::Model,
+            });
+        }
+
+        let valid: Vec<_> = questions
+            .into_iter()
+            .filter(|q| {
+                !q.source_refs.is_empty()
+                    && q.source_refs.iter().all(|r| {
+                        r.block_index < blocks.len()
+                            && blocks[r.block_index].anchor == r.anchor
+                            && !r.quote.trim().is_empty()
+                    })
+            })
+            .take(self.cfg.top_n)
+            .collect();
+        valid
+    }
+}
+
+fn blocks_first_text(blocks: &[TranscribedBlock]) -> String {
+    blocks
+        .first()
+        .map(|b| b.text.clone())
+        .unwrap_or_default()
+}
+
+/// 取核心短句（最多 18 字），让问题"基于现场内容"而非通用模板。
+pub fn core_quote(text: &str) -> String {
+    let clean = text.trim();
+    let count = clean.chars().count();
+    if count <= 18 {
+        clean.to_string()
+    } else {
+        format!("{}…", clean.chars().take(18).collect::<String>())
+    }
+}
+
+/// 六类模板 × 视角，输出可直接上屏的中文问题。
+pub fn format_question(category: QuestionCategory, view: Perspective, quote: &str) -> String {
+    let body = match category {
+        QuestionCategory::Clarify => format!("「{quote}」里的关键说法具体指什么？能否说清边界？"),
+        QuestionCategory::Assumption => format!("「{quote}」成立的前提是什么？前提若不成立会怎样？"),
+        QuestionCategory::Evidence => format!("支持「{quote}」的证据或数据是什么？可回看哪句原话？"),
+        QuestionCategory::Perspective => format!("换个角度看「{quote}」，还有哪些相关方没被照顾到？"),
+        QuestionCategory::Consequence => format!("如果按「{quote}」推进，短期与长期分别会带来什么后果？"),
+        QuestionCategory::Metacognition => format!("我们是否确认过「{quote}」就是当前最值得深挖的问题？"),
+    };
+    if view == Perspective::Host {
+        body
+    } else {
+        format!("[{view}] {body}", view = view.label())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{AlignmentLevel, SourceLabel, TimeAnchor};
+
+    fn block(text: &str, start: u64) -> TranscribedBlock {
+        TranscribedBlock {
+            speaker: SourceLabel::Them,
+            anchor: TimeAnchor::new(start, start + 2000),
+            text: text.into(),
+            alignment_level: AlignmentLevel::Word,
+            confidence: None,
+            finalized: true,
+            pcm: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn six_categories_and_five_perspectives() {
+        assert_eq!(QuestionCategory::ALL.len(), 6);
+        assert_eq!(Perspective::ALL.len(), 5);
+        for c in QuestionCategory::ALL {
+            assert!(!c.label().is_empty());
+        }
+    }
+
+    #[test]
+    fn every_question_points_back_to_a_block() {
+        let blocks = vec![
+            block("这个方案大概可行，可能还需要确认", 0),
+            block("大家都觉得没问题，那就这么定", 2000),
+        ];
+        let index = KnowledgeIndex::from_blocks("s1", &blocks);
+        let engine = QuestionEngine::default();
+        assert!(!engine.detect_triggers(&blocks).is_empty());
+        let questions = engine.suggest(&blocks, &index, Mode::Auto, None);
+        assert!(!questions.is_empty());
+        for q in &questions {
+            assert!(!q.source_refs.is_empty(), "问题必须可回指");
+            let r = &q.source_refs[0];
+            assert!(r.block_index < blocks.len());
+            assert_eq!(blocks[r.block_index].anchor, r.anchor);
+        }
+    }
+
+    #[test]
+    fn manual_three_perspectives_fast_and_dropping_unbacked() {
+        let blocks = vec![block("决定把对齐器压测提前", 0)];
+        let index = KnowledgeIndex::from_blocks("s1", &blocks);
+        let engine = QuestionEngine::new(QuestionConfig { top_n: 30, trigger_enabled: true });
+        let start = std::time::Instant::now();
+        let mut all = Vec::new();
+        for p in [Perspective::Host, Perspective::Contrarian, Perspective::Expert] {
+            all.extend(engine.suggest(&blocks, &index, Mode::Manual, Some(p)));
+        }
+        assert!(start.elapsed() < std::time::Duration::from_secs(3));
+        assert!(!all.is_empty());
+        assert!(all.iter().all(|q| !q.source_refs.is_empty()));
+    }
+
+    #[test]
+    fn question_list_model_and_manual() {
+        let mut list = QuestionList::new();
+        let src = SourceRef {
+            block_index: 0,
+            anchor: TimeAnchor::new(0, 100),
+            quote: "决定".into(),
+        };
+        list.add_model(CopilotQuestion {
+            id: "q1".into(), category: QuestionCategory::Clarify,
+            perspective: Perspective::Host, text: "澄清?".into(),
+            source_refs: vec![src.clone()], origin: QuestionOrigin::Model,
+        }).unwrap();
+        assert!(list.add_model(CopilotQuestion {
+            id: "bad".into(), category: QuestionCategory::Evidence,
+            perspective: Perspective::Host, text: "无引用".into(),
+            source_refs: vec![], origin: QuestionOrigin::Model,
+        }).is_err());
+        list.add_manual("手动问题".into(), QuestionCategory::Metacognition);
+        assert_eq!(list.pending.len(), 2);
+        assert_eq!(list.pending[1].origin, QuestionOrigin::Manual);
+        assert!(list.pending[1].source_refs.is_empty());
+        assert!(list.remove("q1"));
+        assert_eq!(list.pending.len(), 1);
+    }
+}

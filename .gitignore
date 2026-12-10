@@ -1,0 +1,42 @@
+# ---- OS ----
+.DS_Store
+Thumbs.db
+
+# ---- Rust ----
+/target/
+**/target/
+*.rs.bk
+# Cargo.lock 属于可复现构建的一部分（含二进制 crate），保留入库。
+
+# ---- Node ----
+node_modules/
+dist/
+*.local
+.pnpm-store/
+
+# ---- Tauri ----
+packages/platform/desktop/src-tauri/gen/
+# 生成的应用图标（占位由 scripts/ensure_icons.sh 生成；正式图标用 tauri icon 生成后按需入库）
+packages/platform/desktop/src-tauri/icons/
+packages/platform/desktop/src-tauri/app-icon.png
+
+# ---- 模型权重不入库（仅保留清单）----
+models/**
+!models/manifest.json
+!models/README.md
+
+# ---- 本地数据 / 密钥（绝不入库）----
+*.db
+*.sqlite
+*.sqlite3
+**/.cheersai-data/
+.env
+.env.*
+!/.env.example
+
+# ---- 构建产物 ----
+/releases/
+
+/alignment-runtime/
+/.alignment-env/
+/.alignment-tools/

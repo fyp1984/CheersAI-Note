@@ -1,0 +1,26 @@
+{
+  "source": "eSpeak NG 1.52 cmn, four separately synthesized words; active samples trimmed at amplitude 120 before concatenation",
+  "text": "今天开始培训学习",
+  "words": [
+    {
+      "text": "今天",
+      "start_ms": 100,
+      "end_ms": 705
+    },
+    {
+      "text": "开始",
+      "start_ms": 805,
+      "end_ms": 1301
+    },
+    {
+      "text": "培训",
+      "start_ms": 1401,
+      "end_ms": 1942
+    },
+    {
+      "text": "学习",
+      "start_ms": 2042,
+      "end_ms": 2624
+    }
+  ]
+}
