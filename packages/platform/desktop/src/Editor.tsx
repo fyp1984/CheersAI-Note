@@ -1,5 +1,6 @@
 // 编辑器（D-012）：CodeMirror 6 源码 + Markdown 渲染预览（分栏 / 单栏切换）。
 import { useEffect, useRef, useState } from "react";
+import { useI18n } from "./i18n";
 import { EditorState, Compartment } from "@codemirror/state";
 import { EditorView, keymap, lineNumbers, highlightActiveLine, drawSelection } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
@@ -43,6 +44,7 @@ type Props = {
 };
 
 export default function Editor({ docId, content, theme, mode, onChange, lines = [], onSeek }: Props) {
+  const { tr } = useI18n();
   const [splitPct, setSplitPct] = useState(50);
   function startSplit(e: React.MouseEvent) {
     e.preventDefault();
@@ -122,7 +124,7 @@ export default function Editor({ docId, content, theme, mode, onChange, lines = 
   return (
     <div className={`editor-layout mode-${mode}`}>
       <div className="editor-host" ref={host} style={{ display: mode === "preview" ? "none" : undefined, flexBasis: mode === "split" ? `${splitPct}%` : undefined }} />
-      {mode === "split" && <div className="editor-divider" onMouseDown={startSplit} title="拖动调整左右宽度" />}
+      {mode === "split" && <div className="editor-divider" onMouseDown={startSplit} title={tr("拖动调整左右宽度")} />}
       {mode !== "source" && (
         <div className={"preview-wrap" + (seekable && mode === "preview" ? " seekable" : "")} onClick={(e) => {
           if (!seekable) return;

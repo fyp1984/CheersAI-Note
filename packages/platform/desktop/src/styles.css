@@ -168,10 +168,6 @@ button:disabled { opacity: .5; cursor: default; }
 /* 图标按钮 */
 .icon-btn { border: 0; background: transparent; padding: 4px 8px; font-size: 14px; border-radius: var(--radius-sm); }
 .icon-btn:hover { background: var(--surface); }
-/* 左下角设置/登录 */
-.corner-actions { position: fixed; left: 10px; bottom: 36px; display: flex; flex-direction: row; gap: 6px; z-index: 40; }
-.corner-btn { width: 34px; height: 34px; display: grid; place-items: center; border-radius: var(--radius-md); background: var(--raised); border: 1px solid var(--border); font-size: 16px; }
-.corner-btn:hover { background: var(--accent); color: #fff; border-color: transparent; }
 /* 关于 */
 .about-box { width: min(680px, 94vw); max-height: 80vh; overflow: auto; }
 .about-hero { display: flex; gap: 16px; align-items: center; margin-bottom: 16px; }
@@ -289,4 +285,7 @@ button:disabled { opacity: .5; cursor: default; }
 
 /* 文件树底部排序栏（设置图标右侧） */
 .filetree-bottom { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-top: 1px solid var(--border); }
-.filetree-bottom .ft-sort { flex: 1; max-width: none; }
+.filetree-bottom .ft-sort { flex: 1; min-width: 0; max-width: none; }
+
+/* 文件树底部工具条：登录/设置 + 排序（无浮动层，避免遮挡） */
+.filetree-bottom .ft-icon { flex: 0 0 26px; width: 26px; height: 24px; }
