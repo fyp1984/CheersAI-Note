@@ -112,9 +112,17 @@ fn g12_slim_bundle_excludes_models() {
     .unwrap();
     assert!(!slim.contains("models/"));
     assert!(!slim.contains("alignment-runtime"));
-    // 本地模型包保留
-    assert!(root.join("models").exists());
-    assert!(root.join("alignment-runtime").exists());
+    // Compare both bundle specifications without requiring a developer's installed weights.
+    let full: serde_json::Value = serde_json::from_str(include_str!(
+        "../../platform/desktop/src-tauri/models.bundle.json"
+    ))
+    .unwrap();
+    let resources = full["bundle"]["resources"].as_object().unwrap();
+    assert!(resources.values().any(|v| v == "alignment-runtime/"));
+    assert!(resources
+        .values()
+        .any(|v| v == "models/zipformer/encoder-epoch-99-avg-1.int8.onnx"));
+    assert!(root.join("models/manifest.json").is_file());
 }
 
 #[test]
@@ -124,6 +132,7 @@ fn g8_ai_commands_present() {
         "ai_generate_questions",
         "ai_generate_checklist",
         "ai_generate_summary",
+        "ai_generate_notes",
     ] {
         assert!(src.contains(cmd));
     }
@@ -149,23 +158,30 @@ fn g6_question_citation_hard_constraint_still_holds() {
 
 #[test]
 fn d025_local_root_resolves_repo_models() {
-    // 模拟安装版 + 本地资源目录（源码仓根）场景。
-    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let r = ComponentResolver::new(
-        std::path::Path::new("/nonexistent/components").to_path_buf(),
-        std::path::Path::new("/nonexistent/res").to_path_buf(),
+    // The resolver contract concerns path selection. Real inference runs in streaming_zh.
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("local");
+    let r = ComponentResolver::new(tmp.path().join("components"), tmp.path().join("resources"))
+        .with_local_root(Some(repo.clone()));
+    assert!(!r.state(ComponentId::AsrPack).installed);
+    assert!(!r.state(ComponentId::AlignPack).installed);
+    fs::create_dir_all(repo.join("models/zipformer")).unwrap();
+    fs::create_dir_all(repo.join("alignment-runtime")).unwrap();
+    fs::write(
+        repo.join("models/zipformer/encoder-epoch-99-avg-1.int8.onnx"),
+        b"path fixture",
     )
-    .with_local_root(Some(repo.clone()));
+    .unwrap();
     let asr = r
         .resolve(ComponentId::AsrPack)
         .expect("应解析到本地 models");
-    assert!(asr.ends_with("models"));
+    assert_eq!(asr, repo.join("models"));
     assert!(asr
         .join("zipformer/encoder-epoch-99-avg-1.int8.onnx")
         .exists());
     let align = r
         .resolve(ComponentId::AlignPack)
         .expect("应解析到本地 alignment-runtime");
-    assert!(align.ends_with("alignment-runtime"));
+    assert_eq!(align, repo.join("alignment-runtime"));
     assert!(r.state(ComponentId::AsrPack).installed);
 }
