@@ -80,7 +80,11 @@ fn ulaw2linear(byte: u8) -> i16 {
     let mantissa = (value & 0x0F) as i32;
     let mut sample = ((mantissa << 3) + 0x84) << exponent;
     sample -= 0x84;
-    if sign != 0 { -sample as i16 } else { sample as i16 }
+    if sign != 0 {
+        -sample as i16
+    } else {
+        sample as i16
+    }
 }
 
 /// 可播放附件文件名（与加密原件对应）。
@@ -225,7 +229,7 @@ mod tests {
         assert_eq!(compressed.len(), 8_000);
         // 1 小时 ≈ 28.8 MB，落在 PRD 20–30MB 目标区间。
         let hour_mb = compressed.len() as f64 * 3600.0 / 1024.0 / 1024.0;
-        assert!(hour_mb >= 20.0 && hour_mb <= 30.0, "1h={hour_mb:.1}MB");
+        assert!((20.0..=30.0).contains(&hour_mb), "1h={hour_mb:.1}MB");
     }
 
     #[test]
@@ -235,7 +239,9 @@ mod tests {
         assert!(bundle.markdown.contains("- [ ] 下周完成对齐器压测"));
         assert!(bundle.markdown.contains("负责人：张三"));
         assert!(bundle.markdown.contains("截止：周五"));
-        assert!(bundle.markdown.contains("[回听原话](./assets/session-1-audio.wav)"));
+        assert!(bundle
+            .markdown
+            .contains("[回听原话](./assets/session-1-audio.wav)"));
         assert_eq!(bundle.referenced_items, 1);
         assert_eq!(mmss(65_000), "01:05");
     }

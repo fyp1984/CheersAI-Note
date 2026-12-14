@@ -82,6 +82,8 @@ impl KnowledgeIndex {
 pub fn tokens(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut latin = String::new();
+    // 闭包同时向 latin/out 累积副作用，非纯过滤，clippy 的 filter 建议会改变语义。
+    #[allow(clippy::unnecessary_filter_map)]
     let cjk: Vec<char> = text
         .chars()
         .filter_map(|c| {

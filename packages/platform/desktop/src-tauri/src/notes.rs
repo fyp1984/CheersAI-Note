@@ -2,7 +2,10 @@
 //! 复制路径、属性、文件夹展开。笔记为本地 .md，vault 根可配置。
 
 use serde::{Deserialize, Serialize};
-use std::{fs, path::{Path, PathBuf}};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 use tauri::{AppHandle, Manager};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -22,7 +25,9 @@ fn config_path(app: &AppHandle) -> PathBuf {
 }
 
 fn default_vault() -> PathBuf {
-    dirs_home().map(|h| h.join("Documents/CheersAI Note")).unwrap_or_else(|| PathBuf::from("."))
+    dirs_home()
+        .map(|h| h.join("Documents/CheersAI Note"))
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 fn dirs_home() -> Option<PathBuf> {
@@ -30,9 +35,15 @@ fn dirs_home() -> Option<PathBuf> {
 }
 
 fn vault(app: &AppHandle) -> PathBuf {
+    #[cfg(feature = "replay-uat")]
+    if super::replay_uat::enabled() {
+        return super::replay_uat::root().to_owned();
+    }
     if let Ok(s) = fs::read_to_string(config_path(app)) {
         let p = PathBuf::from(s.trim());
-        if !s.trim().is_empty() { return p; }
+        if !s.trim().is_empty() {
+            return p;
+        }
     }
     default_vault()
 }
@@ -45,32 +56,66 @@ fn ensure_vault(app: &AppHandle) -> Result<PathBuf, String> {
 
 fn safe_rel(input: &str) -> Result<PathBuf, String> {
     let p = PathBuf::from(input);
-    if p.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+    if input.is_empty()
+        || input.contains(['\\', '\0'])
+        || input
+            .split('/')
+            .any(|c| c.is_empty() || c.starts_with('.') || c == "assets")
+        || p.components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
         return Err("非法路径".into());
     }
     Ok(p)
 }
 
 fn mtime(p: &Path) -> u64 {
-    fs::metadata(p).and_then(|m| m.modified()).ok()
+    fs::metadata(p)
+        .and_then(|m| m.modified())
+        .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_millis() as u64).unwrap_or(0)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 fn build_tree(root: &Path, dir: &Path, depth: usize) -> Vec<TreeNode> {
-    if depth > 8 { return Vec::new(); }
+    if depth > 8 {
+        return Vec::new();
+    }
     let mut out = Vec::new();
-    let Ok(rd) = fs::read_dir(dir) else { return out; };
+    let Ok(rd) = fs::read_dir(dir) else {
+        return out;
+    };
     for entry in rd.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
-        if name.starts_with('.') || name == "assets" { continue; }
-        let rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+        if path.is_symlink() || name.starts_with('.') || name == "assets" {
+            continue;
+        }
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
         if path.is_dir() {
-            out.push(TreeNode { name, rel, is_dir: true, children: build_tree(root, &path, depth + 1), modified_ms: mtime(&path), size: 0 });
+            out.push(TreeNode {
+                name,
+                rel,
+                is_dir: true,
+                children: build_tree(root, &path, depth + 1),
+                modified_ms: mtime(&path),
+                size: 0,
+            });
         } else if path.extension().and_then(|s| s.to_str()) == Some("md") {
             let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-            out.push(TreeNode { name, rel, is_dir: false, children: Vec::new(), modified_ms: mtime(&path), size });
+            out.push(TreeNode {
+                name,
+                rel,
+                is_dir: false,
+                children: Vec::new(),
+                modified_ms: mtime(&path),
+                size,
+            });
         }
     }
     out.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then(a.name.cmp(&b.name)));
@@ -86,10 +131,14 @@ pub fn vault_path(app: AppHandle) -> Result<String, String> {
 #[tauri::command]
 pub fn vault_set(app: AppHandle, dir: String) -> Result<String, String> {
     let p = PathBuf::from(dir.trim());
-    if !p.is_dir() { return Err("目录不存在".into()); }
+    if !p.is_dir() {
+        return Err("目录不存在".into());
+    }
     fs::create_dir_all(p.join("assets")).map_err(|_| "无法创建 assets".to_string())?;
     let cfg = config_path(&app);
-    if let Some(parent) = cfg.parent() { fs::create_dir_all(parent).ok(); }
+    if let Some(parent) = cfg.parent() {
+        fs::create_dir_all(parent).ok();
+    }
     fs::write(&cfg, p.display().to_string()).map_err(|_| "无法保存 vault 路径".to_string())?;
     Ok(p.display().to_string())
 }
@@ -101,19 +150,44 @@ pub fn note_tree(app: AppHandle) -> Result<Vec<TreeNode>, String> {
 }
 
 #[tauri::command]
-pub fn note_new(app: AppHandle, title: String, dir: Option<String>) -> Result<crate::notes_meta::NoteMeta, String> {
+pub fn note_new(
+    app: AppHandle,
+    title: String,
+    dir: Option<String>,
+) -> Result<crate::notes_meta::NoteMeta, String> {
     let root = ensure_vault(&app)?;
-    let folder = match dir { Some(d) if !d.trim().is_empty() => safe_rel(&d)?, _ => PathBuf::new() };
-    let base = root.join(&folder);
+    let folder = match dir {
+        Some(d) if !d.trim().is_empty() => safe_rel(&d)?,
+        _ => PathBuf::new(),
+    };
+    let base = if folder.as_os_str().is_empty() {
+        root.clone()
+    } else {
+        tree_path(&root, folder.to_str().ok_or("非法路径")?)?
+    };
     fs::create_dir_all(&base).map_err(|_| "无法创建目录".to_string())?;
     let date = crate::notes_meta::today();
     let filename = format!("{} {}.md", date, crate::notes_meta::safe_name(&title));
     let path = base.join(&filename);
-    if path.exists() { return Err("同名笔记已存在".into()); }
-    let content = format!("---\ntype: meeting\ntitle: {title}\ndate: {date}\nredacted: true\n---\n\n# {title}\n\n## 原文转写\n\n## 清单体格式化\n\n## AI推荐提问\n\n## 全文内容摘要\n");
-    fs::write(&path, content).map_err(|_| "无法写入".to_string())?;
-    let rel = path.strip_prefix(&root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
-    Ok(crate::notes_meta::NoteMeta { id: title.clone(), title, path: path.display().to_string(), rel })
+    if path.exists() {
+        return Err("同名笔记已存在".into());
+    }
+    let content = format!("---\ntype: meeting\ntitle: {title}\ndate: {date}\nredacted: false\n---\n\n# {title}\n\n## 原文转写\n\n## 清单体格式化\n\n## AI推荐提问\n\n## 全文内容摘要\n");
+    if reject_occupied(&index_for(&path)).is_err() {
+        return Err("同名笔记已存在".into());
+    }
+    new_bytes(&path, content.as_bytes())?;
+    let rel = path
+        .strip_prefix(&root)
+        .unwrap_or(&path)
+        .to_string_lossy()
+        .replace('\\', "/");
+    Ok(crate::notes_meta::NoteMeta {
+        id: title.clone(),
+        title,
+        path: path.display().to_string(),
+        rel,
+    })
 }
 
 #[tauri::command]
@@ -132,59 +206,137 @@ pub fn note_save(app: AppHandle, path: String, content: String) -> Result<(), St
 #[tauri::command]
 pub fn note_delete(app: AppHandle, rel: String) -> Result<(), String> {
     let root = ensure_vault(&app)?;
-    let target = root.join(safe_rel(&rel)?);
-    if !target.exists() { return Err("文件不存在".into()); }
+    let target = tree_path(&root, &rel)?;
+    if !target.exists() {
+        return Err("文件不存在".into());
+    }
     let trash = root.join(".trash");
+    if trash.is_symlink() {
+        return Err("非法路径".into());
+    }
     fs::create_dir_all(&trash).map_err(|_| "无法创建废纸篓".to_string())?;
-    let name = target.file_name().unwrap_or_default().to_string_lossy().to_string();
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let name = target
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_string();
+    let stamp = uuid::Uuid::new_v4();
     let dst = trash.join(format!("{stamp}-{name}"));
-    fs::rename(&target, &dst).map_err(|_| "移动失败".to_string())
+    relocate(&app, &target, &dst)
 }
 
 #[tauri::command]
 pub fn note_rename(app: AppHandle, rel: String, new_name: String) -> Result<String, String> {
     let root = ensure_vault(&app)?;
-    let src = root.join(safe_rel(&rel)?);
-    if !src.exists() { return Err("文件不存在".into()); }
-    if new_name.trim().is_empty() { return Err("名称不能为空".into()); }
+    let src = tree_path(&root, &rel)?;
+    if !src.exists() {
+        return Err("文件不存在".into());
+    }
+    if new_name.trim().is_empty() {
+        return Err("名称不能为空".into());
+    }
     let mut name = new_name.trim().to_string();
-    if src.is_file() && !name.ends_with(".md") { name.push_str(".md"); }
+    if name.contains('/') || safe_rel(&name).is_err() {
+        return Err("无效文件名".into());
+    }
+    if src.is_file() && !name.ends_with(".md") {
+        name.push_str(".md");
+    }
     let dst = src.parent().unwrap_or(&root).join(&name);
-    if dst.exists() { return Err("同名文件已存在".into()); }
-    fs::rename(&src, &dst).map_err(|_| "重命名失败".to_string())?;
-    Ok(dst.strip_prefix(&root).unwrap_or(&dst).to_string_lossy().replace('\\', "/"))
+    if dst.exists() {
+        return Err("同名文件已存在".into());
+    }
+    relocate(&app, &src, &dst)?;
+    Ok(dst
+        .strip_prefix(&root)
+        .unwrap_or(&dst)
+        .to_string_lossy()
+        .replace('\\', "/"))
 }
 
 #[tauri::command]
 pub fn note_mkdir(app: AppHandle, dir: String) -> Result<(), String> {
     let root = ensure_vault(&app)?;
-    fs::create_dir_all(root.join(safe_rel(&dir)?)).map_err(|_| "创建目录失败".to_string())
+    let path = tree_path(&root, &dir)?;
+    if path.exists() {
+        return Err("同名文件已存在".into());
+    }
+    fs::create_dir(&path).map_err(|_| "创建目录失败".to_string())
 }
 
 #[tauri::command]
 pub fn note_props(app: AppHandle, rel: String) -> Result<serde_json::Value, String> {
     let root = ensure_vault(&app)?;
-    let p = root.join(safe_rel(&rel)?);
+    let p = tree_path(&root, &rel)?;
     let meta = fs::metadata(&p).map_err(|_| "无法读取属性".to_string())?;
     Ok(serde_json::json!({
         "path": p.display().to_string(),
-        "rel": root.join(safe_rel(&rel)?).strip_prefix(&root).unwrap_or(&p).to_string_lossy().replace('\\', "/"),
+        "rel": tree_path(&root,&rel)?.strip_prefix(&root).unwrap_or(&p).to_string_lossy().replace('\\', "/"),
         "size": meta.len(),
         "modified_ms": mtime(&p),
         "is_dir": meta.is_dir(),
     }))
 }
 
+fn index_for(note: &Path) -> PathBuf {
+    note.with_file_name(format!(
+        ".{}.replay",
+        note.file_name().unwrap_or_default().to_string_lossy()
+    ))
+}
+pub(crate) fn replay_index(app: &AppHandle, path: &str) -> Result<PathBuf, String> {
+    let note = resolve(app, path)?;
+    if !note.is_file()
+        || !note
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+    {
+        return Err("请先保存 Markdown 笔记".into());
+    }
+    Ok(index_for(&note))
+}
+fn move_with_recording(src: &Path, dst: &Path) -> std::io::Result<()> {
+    let _guard = crate::replay::WRITE
+        .lock()
+        .map_err(|_| std::io::Error::other("录音锁异常"))?;
+    reject_occupied(dst)?;
+    if !src.is_file() {
+        return fs::rename(src, dst);
+    }
+    let old = index_for(src);
+    let new = index_for(dst);
+    reject_occupied(&new)?;
+    let exists = old.try_exists()?;
+    fs::rename(src, dst)?;
+    if exists {
+        if let Err(e) = fs::rename(old, new) {
+            fs::rename(dst, src)?;
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
 fn resolve(app: &AppHandle, path: &str) -> Result<PathBuf, String> {
     let p = PathBuf::from(path);
-    if p.is_absolute() { return Ok(p); }
-    Ok(ensure_vault(app)?.join(safe_rel(path)?))
+    if p.is_absolute() {
+        return Ok(p);
+    }
+    tree_path(&ensure_vault(app)?, path)
 }
 
 // ---- 自动保存草稿与崩溃恢复（反馈：异常关闭后可恢复） ----
 fn draft_path(app: &AppHandle, key: &str) -> Result<PathBuf, String> {
-    let base = app.path().app_local_data_dir().map_err(|_| "无法访问数据目录".to_string())?;
+    let base = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|_| "无法访问数据目录".to_string())?;
+    #[cfg(feature = "replay-uat")]
+    let base = if super::replay_uat::enabled() {
+        super::replay_uat::root().join("assets")
+    } else {
+        base
+    };
     let dir = base.join("drafts");
     fs::create_dir_all(&dir).map_err(|_| "无法创建草稿目录".to_string())?;
     let safe = key.replace(['/', '\\'], "_");
@@ -196,37 +348,55 @@ pub fn draft_save(app: AppHandle, key: String, content: String) -> Result<(), St
     let p = draft_path(&app, &key)?;
     let tmp = p.with_extension("json.tmp");
     let payload = serde_json::json!({ "key": key, "content": content, "ts": now_ms() });
-    fs::write(&tmp, serde_json::to_vec(&payload).map_err(|_| "序列化失败".to_string())?)
-        .map_err(|_| "写草稿失败".to_string())?;
+    fs::write(
+        &tmp,
+        serde_json::to_vec(&payload).map_err(|_| "序列化失败".to_string())?,
+    )
+    .map_err(|_| "写草稿失败".to_string())?;
     fs::rename(&tmp, &p).map_err(|_| "草稿落盘失败".to_string())
 }
 
 #[tauri::command]
 pub fn draft_take(app: AppHandle, key: String) -> Result<Option<String>, String> {
     let p = draft_path(&app, &key)?;
-    if !p.exists() { return Ok(None); }
+    if !p.exists() {
+        return Ok(None);
+    }
     let raw = fs::read_to_string(&p).map_err(|_| "读草稿失败".to_string())?;
     let v: serde_json::Value = serde_json::from_str(&raw).map_err(|_| "草稿损坏".to_string())?;
-    Ok(v.get("content").and_then(|c| c.as_str()).map(|s| s.to_string()))
+    Ok(v.get("content")
+        .and_then(|c| c.as_str())
+        .map(|s| s.to_string()))
 }
 
 #[tauri::command]
 pub fn draft_clear(app: AppHandle, key: String) -> Result<(), String> {
     let p = draft_path(&app, &key)?;
-    if p.exists() { fs::remove_file(p).map_err(|_| "清理草稿失败".to_string())?; }
+    if p.exists() {
+        fs::remove_file(p).map_err(|_| "清理草稿失败".to_string())?;
+    }
     Ok(())
 }
 
 fn now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 #[tauri::command]
 pub fn draft_clear_all(app: AppHandle) -> Result<(), String> {
-    let base = app.path().app_local_data_dir().map_err(|_| "无法访问数据目录".to_string())?;
+    let base = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|_| "无法访问数据目录".to_string())?;
     let dir = base.join("drafts");
     if dir.exists() {
-        for e in fs::read_dir(&dir).map_err(|_| "读取失败".to_string())?.flatten() {
+        for e in fs::read_dir(&dir)
+            .map_err(|_| "读取失败".to_string())?
+            .flatten()
+        {
             let _ = fs::remove_file(e.path());
         }
     }
@@ -237,72 +407,291 @@ pub fn draft_clear_all(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub fn note_move(app: AppHandle, rel: String, target_dir: String) -> Result<(), String> {
     let root = ensure_vault(&app)?;
-    let src = root.join(safe_rel(&rel)?);
-    if !src.exists() { return Err("源文件不存在".into()); }
-    let dst_dir = if target_dir.trim().is_empty() { root.clone() } else { root.join(safe_rel(&target_dir)?) };
-    if !dst_dir.is_dir() { return Err("目标目录不存在".into()); }
+    let src = tree_path(&root, &rel)?;
+    if !src.exists() {
+        return Err("源文件不存在".into());
+    }
+    let dst_dir = if target_dir.trim().is_empty() {
+        root.clone()
+    } else {
+        tree_path(&root, &target_dir)?
+    };
+    if !dst_dir.is_dir() {
+        return Err("目标目录不存在".into());
+    }
     // 目录不能移入自身子目录
-    if src.is_dir() && dst_dir.starts_with(&src) { return Err("不能移动目录到其自身内部".into()); }
+    if src.is_dir() && dst_dir.starts_with(&src) {
+        return Err("不能移动目录到其自身内部".into());
+    }
     let name = src.file_name().ok_or("无效文件名")?;
     let dst = dst_dir.join(name);
-    if dst.exists() { return Err("目标已存在同名项".into()); }
-    fs::rename(&src, &dst).map_err(|_| "移动失败".to_string())
+    if dst.exists() {
+        return Err("目标已存在同名项".into());
+    }
+    relocate(&app, &src, &dst)
 }
 
 /// 创建副本（文件名追加 -副本）。
 #[tauri::command]
 pub fn note_duplicate(app: AppHandle, rel: String) -> Result<String, String> {
     let root = ensure_vault(&app)?;
-    let src = root.join(safe_rel(&rel)?);
-    if !src.is_file() { return Err("仅支持文件副本".into()); }
+    let src = tree_path(&root, &rel)?;
+    if !src.is_file() {
+        return Err("仅支持文件副本".into());
+    }
     let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("副本");
     let ext = src.extension().and_then(|s| s.to_str()).unwrap_or("md");
     let mut name = format!("{stem}-副本.{ext}");
     let mut dst = src.with_file_name(&name);
     let mut i = 1;
-    while dst.exists() { name = format!("{stem}-副本-{i}.{ext}"); dst = src.with_file_name(&name); i += 1; }
-    fs::copy(&src, &dst).map_err(|_| "创建副本失败".to_string())?;
-    Ok(dst.strip_prefix(&root).unwrap_or(&dst).to_string_lossy().replace('\\', "/"))
+    while dst.exists()
+        || dst.is_symlink()
+        || index_for(&dst).exists()
+        || index_for(&dst).is_symlink()
+    {
+        name = format!("{stem}-副本-{i}.{ext}");
+        dst = src.with_file_name(&name);
+        i += 1;
+    }
+    let data = fs::read(&src).map_err(|_| "创建副本失败")?;
+    new_bytes(&dst, &data)?;
+    Ok(dst
+        .strip_prefix(&root)
+        .unwrap_or(&dst)
+        .to_string_lossy()
+        .replace('\\', "/"))
 }
 
-/// 在访达中显示（macOS）；其他平台尽力。
+fn tree_path(root: &Path, rel: &str) -> Result<PathBuf, String> {
+    let rel = safe_rel(rel)?;
+    let mut path = root.to_path_buf();
+    for part in rel.components() {
+        path.push(part.as_os_str());
+        if path.is_symlink() {
+            return Err("非法路径".into());
+        }
+    }
+    Ok(path)
+}
+
+fn new_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let mut temp = tempfile::NamedTempFile::new_in(path.parent().ok_or("无效文件名")?)
+        .map_err(|_| "无法写入")?;
+    temp.write_all(bytes)
+        .and_then(|_| temp.as_file().sync_all())
+        .map_err(|_| "无法写入")?;
+    temp.persist_noclobber(path).map_err(|e| {
+        if e.error.kind() == std::io::ErrorKind::AlreadyExists {
+            "同名文件已存在"
+        } else {
+            "无法写入"
+        }
+    })?;
+    Ok(())
+}
+
+fn relocate(app: &AppHandle, src: &Path, dst: &Path) -> Result<(), String> {
+    let _guard = crate::reference_store::MOVES
+        .lock()
+        .map_err(|_| "移动失败")?;
+    reject_occupied(dst).map_err(|_| "目标已存在同名项")?;
+    let plan = crate::reference_store::prepare_move(app, src, dst)?;
+    move_with_recording(src, dst).map_err(|_| "移动失败")?;
+    plan.commit();
+    Ok(())
+}
+
+fn reject_occupied(dst: &Path) -> std::io::Result<()> {
+    if dst.is_symlink() || dst.try_exists()? {
+        return Err(std::io::ErrorKind::AlreadyExists.into());
+    }
+    Ok(())
+}
+
+fn selected(app: &AppHandle, rel: &str) -> Result<PathBuf, String> {
+    let root = ensure_vault(app)?;
+    let path = tree_path(&root, rel)?;
+    if !path.is_file() && !path.is_dir() {
+        return Err("文件不存在".into());
+    }
+    Ok(path)
+}
+
+#[tauri::command]
+pub fn note_open_tab(app: AppHandle, rel: String) -> Result<String, String> {
+    let p = selected(&app, &rel)?;
+    if !p.is_file() || !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("md")) {
+        return Err("无法打开".into());
+    }
+    Ok(rel)
+}
+
+#[tauri::command]
+pub fn note_copy_path(app: AppHandle, rel: String, absolute: bool) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let path = selected(&app, &rel)?;
+    let value = if absolute {
+        path.to_string_lossy().into_owned()
+    } else {
+        rel
+    };
+    #[cfg(target_os = "macos")]
+    let mut cmd = Command::new("/usr/bin/pbcopy");
+    #[cfg(target_os = "windows")]
+    let mut cmd = Command::new("clip.exe");
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let mut cmd = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        Command::new("wl-copy")
+    } else {
+        let mut c = Command::new("xclip");
+        c.args(["-selection", "clipboard"]);
+        c
+    };
+    let mut child = cmd
+        .env("LC_CTYPE", "UTF-8")
+        .stdin(Stdio::piped())
+        .spawn()
+        .map_err(|_| "无法写入剪贴板")?;
+    let sent = child
+        .stdin
+        .take()
+        .is_some_and(|mut p| p.write_all(value.as_bytes()).is_ok());
+    if child.wait().is_ok_and(|s| s.success()) && sent {
+        Ok(())
+    } else {
+        Err("无法写入剪贴板".into())
+    }
+}
+
+fn launch(path: &std::ffi::OsStr, reveal: bool) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    let status = {
+        let mut cmd = std::process::Command::new("/usr/bin/open");
+        if reveal {
+            cmd.arg("-R");
+        }
+        cmd.arg(path).status()
+    };
+    #[cfg(target_os = "windows")]
+    let status = {
+        let mut cmd = std::process::Command::new("explorer.exe");
+        if reveal {
+            cmd.arg("/select,");
+        }
+        cmd.arg(path).status()
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let status = {
+        let p = Path::new(path);
+        let target = if reveal { p.parent().unwrap_or(p) } else { p };
+        std::process::Command::new("xdg-open").arg(target).status()
+    };
+    if status.is_ok_and(|s| s.success()) {
+        Ok(())
+    } else if reveal {
+        Err("无法打开访达".into())
+    } else {
+        Err("无法打开".into())
+    }
+}
+
+fn obsidian_uri(path: &Path) -> Result<String, String> {
+    let mut uri = tauri::Url::parse("obsidian://open").map_err(|_| "无法打开")?;
+    uri.query_pairs_mut()
+        .append_pair("path", path.to_str().ok_or("非法路径")?);
+    Ok(uri.as_str().replace('+', "%20"))
+}
+fn registered_vault(registry: &serde_json::Value, note: &Path) -> bool {
+    registry["vaults"].as_object().is_some_and(|entries| {
+        entries
+            .values()
+            .filter_map(|v| v["path"].as_str())
+            .filter_map(|p| fs::canonicalize(p).ok())
+            .any(|root| note.starts_with(root))
+    })
+}
+#[tauri::command]
+pub fn note_open_obsidian(app: AppHandle, rel: String) -> Result<Option<String>, String> {
+    let p = selected(&app, &rel)?;
+    if !p.is_file() {
+        return Err("无法打开".into());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let config = app
+            .path()
+            .config_dir()
+            .map_err(|_| "无法打开")?
+            .join("obsidian/obsidian.json");
+        let registry = fs::read(config)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        if !registered_vault(&registry, &p.canonicalize().map_err(|_| "非法路径")?) {
+            return Ok(Some(ensure_vault(&app)?.display().to_string()));
+        }
+    }
+    let uri = obsidian_uri(&p)?;
+    if launch(uri.as_ref(), false).is_ok() {
+        return Ok(None);
+    }
+    launch("https://obsidian.md/download".as_ref(), false)?;
+    Err("请先安装 Obsidian".into())
+}
 #[tauri::command]
 pub fn note_reveal(app: AppHandle, rel: String) -> Result<(), String> {
-    let root = ensure_vault(&app)?;
-    let p = root.join(safe_rel(&rel)?);
-    #[cfg(target_os = "macos")]
-    { std::process::Command::new("open").arg("-R").arg(&p).spawn().map_err(|_| "无法打开访达".to_string())?; }
-    #[cfg(not(target_os = "macos"))]
-    { let _ = p; }
-    Ok(())
+    launch(selected(&app, &rel)?.as_os_str(), true)
 }
-
-/// 使用默认应用打开。
 #[tauri::command]
 pub fn note_open_default(app: AppHandle, rel: String) -> Result<(), String> {
-    let root = ensure_vault(&app)?;
-    let p = root.join(safe_rel(&rel)?);
-    #[cfg(target_os = "macos")]
-    { std::process::Command::new("open").arg(&p).spawn().map_err(|_| "无法打开".to_string())?; }
-    Ok(())
+    let p = selected(&app, &rel)?;
+    if !p.is_file() || !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("md")) {
+        return Err("无法打开".into());
+    }
+    launch(p.as_os_str(), false)
 }
 
 /// 从模型服务端动态加载模型名（OpenAI 兼容 /models）。
 #[tauri::command]
 pub fn model_list(endpoint: String, api_key: Option<String>) -> Result<Vec<String>, String> {
-    let base = endpoint.trim();
+    let parsed = url::Url::parse(endpoint.trim()).map_err(|_| "在线模型端点 URL 无效")?;
+    if !cheersai_note_core::model::allowed_endpoint(&parsed) {
+        return Err("端点须为 https 或 127.0.0.1".into());
+    }
+    let base = endpoint.trim().trim_end_matches('/');
     // 由 chat/completions 端点推导 /models
     let models_url = if base.ends_with("/chat/completions") {
         base.trim_end_matches("/chat/completions").to_string() + "/models"
-    } else if base.ends_with("/v1") { format!("{base}/models") }
-    else { format!("{}/models", base.trim_end_matches('/')) };
-    let agent = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(10)).build();
+    } else if base.ends_with("/v1") {
+        format!("{base}/models")
+    } else {
+        format!("{}/models", base.trim_end_matches('/'))
+    };
+    let agent = ureq::AgentBuilder::new()
+        .redirects(0)
+        .timeout(std::time::Duration::from_secs(10))
+        .build();
     let mut req = agent.get(&models_url);
-    if let Some(k) = api_key.as_deref() { if !k.is_empty() { req = req.set("Authorization", &format!("Bearer {k}")); } }
-    let reply: serde_json::Value = req.call().map_err(|e| format!("获取模型列表失败：{e}"))?
-        .into_json().map_err(|_| "响应解析失败".to_string())?;
-    let list = reply.get("data").and_then(|d| d.as_array())
-        .map(|arr| arr.iter().filter_map(|m| m.get("id").and_then(|i| i.as_str()).map(|s| s.to_string())).collect())
+    if let Some(k) = api_key.as_deref() {
+        if !k.is_empty() {
+            req = req.set("Authorization", &format!("Bearer {k}"));
+        }
+    }
+    let reply: serde_json::Value = req
+        .call()
+        .map_err(|e| format!("获取模型列表失败：{e}"))?
+        .into_json()
+        .map_err(|_| "响应解析失败".to_string())?;
+    let list = reply
+        .get("data")
+        .and_then(|d| d.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|m| m.get("id").and_then(|i| i.as_str()).map(|s| s.to_string()))
+                .collect()
+        })
         .unwrap_or_default();
     Ok(list)
 }
@@ -312,14 +701,26 @@ pub fn model_list(endpoint: String, api_key: Option<String>) -> Result<Vec<Strin
 pub fn note_prune(app: AppHandle) -> Result<Vec<TreeNode>, String> {
     let root = ensure_vault(&app)?;
     fn prune(dir: &Path) -> bool {
-        let Ok(rd) = fs::read_dir(dir) else { return false; };
+        let Ok(rd) = fs::read_dir(dir) else {
+            return false;
+        };
         let mut removed_any = false;
         for e in rd.flatten() {
             let p = e.path();
-            if p.is_dir() && p.file_name().map(|n| n != ".trash" && n != "assets").unwrap_or(true) {
-                if prune(&p) { removed_any = true; }
+            if !p.is_symlink()
+                && p.is_dir()
+                && p.file_name()
+                    .map(|n| !n.to_string_lossy().starts_with('.') && n != "assets")
+                    .unwrap_or(true)
+            {
+                if prune(&p) {
+                    removed_any = true;
+                }
                 // 空目录移除
-                if fs::read_dir(&p).map(|mut r| r.next().is_none()).unwrap_or(false) {
+                if fs::read_dir(&p)
+                    .map(|mut r| r.next().is_none())
+                    .unwrap_or(false)
+                {
                     let _ = fs::remove_dir(&p);
                 }
             }
@@ -331,36 +732,54 @@ pub fn note_prune(app: AppHandle) -> Result<Vec<TreeNode>, String> {
 }
 
 fn audio_dir_file(app: &AppHandle) -> PathBuf {
-    app.path().app_local_data_dir().unwrap_or_default().join("audio-dir")
+    app.path()
+        .app_local_data_dir()
+        .unwrap_or_default()
+        .join("audio-dir")
 }
 
 #[tauri::command]
 pub fn audio_dir_get(app: AppHandle) -> Option<String> {
-    fs::read_to_string(audio_dir_file(&app)).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    fs::read_to_string(audio_dir_file(&app))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 #[tauri::command]
 pub fn audio_dir_set(app: AppHandle, dir: String) -> Result<(), String> {
     let p = PathBuf::from(dir.trim());
-    if !dir.trim().is_empty() && !p.exists() { return Err("目录不存在".into()); }
+    if !dir.trim().is_empty() && !p.exists() {
+        return Err("目录不存在".into());
+    }
     let f = audio_dir_file(&app);
-    if let Some(parent) = f.parent() { let _ = fs::create_dir_all(parent); }
+    if let Some(parent) = f.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
     let tmp = f.with_extension("tmp");
     fs::write(&tmp, dir.trim()).map_err(|_| "写入失败".to_string())?;
     fs::rename(&tmp, &f).map_err(|_| "落盘失败".to_string())
 }
 
 fn locale_file(app: &AppHandle) -> PathBuf {
-    app.path().app_local_data_dir().unwrap_or_default().join("locale")
+    app.path()
+        .app_local_data_dir()
+        .unwrap_or_default()
+        .join("locale")
 }
 #[tauri::command]
 pub fn locale_get(app: AppHandle) -> Option<String> {
-    fs::read_to_string(locale_file(&app)).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    fs::read_to_string(locale_file(&app))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 #[tauri::command]
 pub fn locale_set(app: AppHandle, locale: String) -> Result<(), String> {
     let f = locale_file(&app);
-    if let Some(p) = f.parent() { let _ = fs::create_dir_all(p); }
+    if let Some(p) = f.parent() {
+        let _ = fs::create_dir_all(p);
+    }
     let tmp = f.with_extension("tmp");
     fs::write(&tmp, locale).map_err(|_| "写入失败".to_string())?;
     fs::rename(&tmp, &f).map_err(|_| "落盘失败".to_string())
@@ -368,11 +787,98 @@ pub fn locale_set(app: AppHandle, locale: String) -> Result<(), String> {
 
 /// 解析录音落盘目录：优先用户配置，否则 vault/assets/recordings。
 pub fn audio_target_dir(app: &AppHandle) -> PathBuf {
-    if let Some(d) = fs::read_to_string(audio_dir_file(app)).ok().map(|x| x.trim().to_string()).filter(|x| !x.is_empty()) {
+    if let Some(d) = fs::read_to_string(audio_dir_file(app))
+        .ok()
+        .map(|x| x.trim().to_string())
+        .filter(|x| !x.is_empty())
+    {
         let p = PathBuf::from(d);
-        if fs::create_dir_all(&p).is_ok() { return p; }
+        return p;
     }
     let v = vault(app).join("assets").join("recordings");
     let _ = fs::create_dir_all(&v);
     v
+}
+
+#[cfg(test)]
+#[test]
+fn replay_index_follows_note_without_overwriting_orphans() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = tmp.path().join("a.md");
+    let b = tmp.path().join("b.md");
+    fs::write(&a, "note").unwrap();
+    fs::write(index_for(&a), "index").unwrap();
+    move_with_recording(&a, &b).unwrap();
+    assert_eq!(fs::read(index_for(&b)).unwrap(), b"index");
+    fs::write(index_for(&a), "orphan").unwrap();
+    assert!(move_with_recording(&b, &a).is_err());
+    assert!(b.exists());
+    assert_eq!(fs::read(index_for(&a)).unwrap(), b"orphan");
+}
+
+#[cfg(test)]
+mod tree_tests {
+    use super::*;
+
+    #[test]
+    fn tree_rejects_paths_outside_visible_tree_and_existing_targets() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for invalid in [
+            "",
+            "..",
+            "/",
+            "/tmp/demo.md",
+            "../other",
+            "x/../a",
+            "x/.trash",
+            "assets",
+            "x//z",
+            "x\\z",
+        ] {
+            assert!(tree_path(root, invalid).is_err(), "{invalid}");
+        }
+        let path = tree_path(root, "a.md").unwrap();
+        new_bytes(&path, b"original").unwrap();
+        assert!(new_bytes(&path, b"replacement").is_err());
+        let other = tree_path(root, "b.md").unwrap();
+        new_bytes(&other, b"second").unwrap();
+        assert!(move_with_recording(&other, &path).is_err());
+        assert_eq!(fs::read(path).unwrap(), b"original");
+        assert_eq!(fs::read(other).unwrap(), b"second");
+        assert_eq!(build_tree(root, root, 0).len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tree_does_not_follow_directory_links() {
+        let temp = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), temp.path().join("linked")).unwrap();
+        assert!(tree_path(temp.path(), "linked/test.md").is_err());
+        assert!(build_tree(temp.path(), temp.path(), 0).is_empty());
+    }
+
+    #[test]
+    fn tree_registered_vault_boundary() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        fs::create_dir(root.join("vault")).unwrap();
+        let json = serde_json::json!({"vaults":{"id":{"path":root.join("vault")}}});
+        assert!(registered_vault(&json, &root.join("vault/sub/a.md")));
+        assert!(!registered_vault(&json, &root.join("vault2/a.md")));
+    }
+
+    #[test]
+    fn tree_opens_exact_obsidian_path() {
+        let note = Path::new("/var/tmp/课程 1/#标签&A+B?.md");
+        let uri = obsidian_uri(note).unwrap();
+        assert!(uri.contains("%20") && uri.contains("%2B"));
+        let uri = tauri::Url::parse(&uri).unwrap();
+        let mut pairs = uri.query_pairs();
+        let (k, v) = pairs.next().unwrap();
+        assert_eq!(k, "path");
+        assert_eq!(v, note.to_string_lossy());
+        assert!(pairs.next().is_none());
+    }
 }

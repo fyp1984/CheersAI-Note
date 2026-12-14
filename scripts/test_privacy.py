@@ -37,7 +37,7 @@ with tempfile.TemporaryDirectory() as data:
             time.sleep(0.1)
         else:
             raise RuntimeError("Temporary Vault failed the protocol check")
-        subprocess.run(["cargo", "test", "--locked", "-p", "cheersai-note-core", "--test", "privacy", "--", "--include-ignored"],
+        subprocess.run(["cargo", "test", "--locked", "-p", "cheersai-note-core", "--features", "speech", "--test", "privacy", "--", "--include-ignored", "--nocapture"],
                        env={**os.environ, "NOTE_TEST_VAULT_PORT": port}, cwd=note, check=True)
     finally:
         child.terminate()

@@ -1,37 +1,59 @@
-// 隐私协议内容（PRD §03.5 / D-014）：PIPL 结构化清单，强调安全合规。
 export const PRIVACY_SUMMARY = [
-  { item: "音频", collected: "否", detail: "录音仅在本机处理与加密保存，不上传、不出域。" },
-  { item: "笔记正文", collected: "否", detail: "存储于本机 Markdown 文件；调用模型前经 Vault 脱敏。" },
-  { item: "设备信息", collected: "最小", detail: "仅必要的设备标识用于本地功能，可关闭匿名统计。" },
-  { item: "身份信息", collected: "可选", detail: "微信扫码登录用于身份功能；不登录不影响本地使用。" },
+  { item: "音频", collected: "本机处理", detail: "录音与回听索引加密保存，不上传。录音锁限制应用内访问，不删除文件。" },
+  { item: "笔记与导出", collected: "本机明文", detail: "Markdown、草稿和导出的 WAV 不受录音锁保护。有权限的应用可读取或同步。" },
+  { item: "在线模型", collected: "按需发送", detail: "模型只接收脱敏文本。若启用远程 Vault，原文将先发送至该服务。" },
+  { item: "设备信息", collected: "本机检查", detail: "用于判断本地模型的安装条件。" },
+  { item: "身份信息", collected: "可选", detail: "微信扫码登录涉及身份验证，本地使用无需登录。" },
+];
+
+export const PRIVACY_SUMMARY_EN = [
+  { item: "Audio", collected: "On device", detail: "Recordings and playback indexes are encrypted and never uploaded. The recording lock restricts in-app access without deleting files." },
+  { item: "Notes and exports", collected: "Local plaintext", detail: "The recording lock does not protect Markdown files, drafts or exported WAVs. Apps with access can read or sync them." },
+  { item: "Online models", collected: "Sent on request", detail: "Models receive redacted text. Remote Vault receives the original text when enabled." },
+  { item: "Device information", collected: "Local checks", detail: "Used to check installation requirements for local models." },
+  { item: "Identity", collected: "Optional", detail: "WeChat QR sign-in involves authentication. Local use requires no sign-in." },
 ];
 
 export const PRIVACY_FULL = `
 # 隐私政策
 
-## 一、我们收集什么
-本产品的核心承诺是「数据留在你的电脑」。
-1. 音频：不收集、不上传。录音在本机转写后以加密文件保存在你的 vault 目录。
-2. 笔记正文：不上传。文本仅在调用大模型前，经本机安装的 CheersAI Vault 脱敏后出域。
-3. 设备信息：最小必要，用于本地功能适配；匿名使用统计默认关闭，你可随时开启或关闭。
-4. 身份信息：仅在你主动使用微信扫码登录时，由服务端处理授权码换取登录态；客户端只持有引用，不保存明文凭证。
+## 一、我们收集什么与我们如何使用
+录音在本机处理和转写，不上传。录音与回听索引加密保存在本机。应用在本机检查设备配置，判断是否满足本地模型的安装条件。
 
-## 二、我们如何使用
-用于提供转写、清单体格式化、AI 推荐提问、全文摘要等本机功能。AI 调用遵循「先脱敏、后出域」。
+## 二、存储与安全 · 录音锁
+录音使用 AES-256-GCM 加密，主密钥由系统钥匙串管理。回听时在内存中解密。锁定会停止回听并限制应用内的录音访问，不会删除文件。解锁后可再次回听。你可以设置是否允许启动时自动解锁。录音锁不提供独立密码。
 
-## 三、共享与第三方
-- CheersAI Vault：本地安装的插件包，脱敏/敏感词/反脱敏全部在其内部完成；不向第三方共享你的原文。
-- Obsidian：知识本体/Wiki/图谱通过跳转 Obsidian 完成；本产品不收集这些使用数据。
-- 大模型服务：仅在你配置在线模型且经 Vault 脱敏后调用。
+## 三、明文文件与其他应用
+Markdown 笔记（包括写入笔记的转写文本）、草稿和另存的 WAV 均为明文，不受录音锁保护。有文件权限的应用可读取、复制或同步这些文件。请避免将敏感文件保存在共享或自动同步目录。选择在 Obsidian 或默认应用中打开笔记时，该应用可访问相应内容。
 
-## 四、存储与安全
-- 音频与文本加密落盘；密钥由本机钥匙串持有。
-- 不提供云同步、文件上传；因此不存在云端留存。
+## 四、共享与第三方 · 在线模型与登录
+使用在线模型生成清单或摘要等内容时，应用先校验加密的脱敏结果，有效期为 24 小时。无有效结果时，原文及已选资料会交给 Vault 脱敏。默认在本机处理。配置私网 Vault 后，原文和主动添加的敏感词将经 HTTPS 发送至该地址。模型仅接收脱敏文本。局域网 Ollama 使用未加密的 HTTP。脱敏后的文本仍可能包含敏感信息。微信扫码登录需要通过微信验证身份。本地使用无需登录。
 
-## 五、你的权利
-你随时可以：撤回同意、关闭匿名统计、管理已安装的插件与 Skill。由于本产品不上传你的笔记与音频，不提供「云端数据下载/清除」入口（这些数据从未离开你的设备）。
-如需注销账号（仅影响登录态），可在设置中退出登录。
+## 五、你的权利 · 管理数据
+你可以在本机管理笔记、录音和导出文件。删除笔记会将其移入笔记库的 .trash 目录。导出的 WAV 和其他应用创建的副本需要单独管理。
 
 ## 六、联系我们
-开源项目，问题与建议请通过项目仓库反馈。
+如有问题或建议，请通过项目仓库反馈，避免在公开反馈中附上敏感内容。
+`;
+
+export const PRIVACY_FULL_EN = `
+# Privacy Policy
+
+## 1. What we collect and how we use it
+Recordings are processed and transcribed on your device and are never uploaded. Recordings and playback indexes are encrypted at rest on your device. The app checks your device specifications locally to determine whether you can install local models.
+
+## 2. Storage and security · Recording lock
+Recordings use AES-256-GCM encryption. The system keychain manages the master key. Audio is decrypted in memory for playback. Locking stops playback and restricts access to recordings within the app without deleting files. Unlock to resume access. You can choose whether to allow automatic unlocking at launch. The recording lock has no separate password.
+
+## 3. Plaintext files and other apps
+Markdown notes (including transcripts saved in notes), drafts and exported WAV files are stored in plaintext outside the protection of the recording lock. Apps with file access can read, copy or sync them. Avoid shared or automatically synced folders for sensitive files. When you open a note in Obsidian or your default app, that app can access its contents.
+
+## 4. Sharing and third parties · Models and sign-in
+When you use an online model for tasks such as generating checklists or summaries, The app checks for a valid encrypted redaction result (24 hours). Otherwise Vault processes the original text and selected references locally by default. If you configure a remote Vault, it receives original text and submitted sensitive terms over HTTPS. Only redacted text goes to models. LAN Ollama uses unencrypted HTTP. Redacted text may still contain sensitive information. WeChat QR sign-in requires authentication through WeChat. You can use the app locally without signing in.
+
+## 5. Your rights · Managing your data
+You can manage notes, recordings and exports on your device. Deleting a note moves it to the .trash folder in your vault. Manage exported WAV files and copies made by other apps separately.
+
+## 6. Contact
+Please send questions or suggestions through the project repository. Keep sensitive content out of public reports.
 `;

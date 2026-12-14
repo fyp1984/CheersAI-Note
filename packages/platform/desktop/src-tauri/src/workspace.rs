@@ -11,7 +11,7 @@ use cheersai_note_core::{
     question::{CopilotQuestion, Mode, Perspective, QuestionEngine},
     session::{SessionMeta, SessionStore},
     summary::{
-        compress_for_attachment, decode_mulaw_to_wav, render_markdown, playable_name,
+        compress_for_attachment, decode_mulaw_to_wav, playable_name, render_markdown,
         StructuredSummary, SummaryEngine,
     },
     types::{AlignmentLevel, SourceLabel, TimeAnchor},
@@ -111,7 +111,12 @@ pub fn summary_state(ws: State<'_, WorkspaceState>) -> Option<StructuredSummary>
 #[tauri::command]
 pub fn summary_refresh(ws: State<'_, WorkspaceState>) -> Result<Option<StructuredSummary>, String> {
     let mut w = ws.0.lock().map_err(|_| "工作区不可用")?;
-    let Workspace { session_id, blocks, summary, .. } = &mut *w;
+    let Workspace {
+        session_id,
+        blocks,
+        summary,
+        ..
+    } = &mut *w;
     Ok(summary.update(session_id, blocks))
 }
 
@@ -136,7 +141,11 @@ pub fn copilot_questions(
     // PRD §02.3 验收2：手动「给 3 个不同视角的问题」→ 三个视角各取一条。
     if manual && view.is_none() {
         let mut out = Vec::new();
-        for p in [Perspective::Host, Perspective::Contrarian, Perspective::Expert] {
+        for p in [
+            Perspective::Host,
+            Perspective::Contrarian,
+            Perspective::Expert,
+        ] {
             if let Some(q) = engine
                 .suggest(&w.blocks, &index, Mode::Manual, Some(p))
                 .into_iter()
@@ -219,7 +228,12 @@ pub fn export_markdown(
 ) -> Result<String, String> {
     let mut w = ws.0.lock().map_err(|_| "工作区不可用")?;
     let summary = {
-        let Workspace { session_id, blocks, summary, .. } = &mut *w;
+        let Workspace {
+            session_id,
+            blocks,
+            summary,
+            ..
+        } = &mut *w;
         summary
             .current()
             .cloned()
@@ -247,11 +261,13 @@ pub fn export_markdown(
     let raw = clips.all_raw()?;
     let compressed = compress_for_attachment(&raw);
     let vault = crypto(&privacy)?;
-    vault.save(
-        &dir.join("assets").join(&bundle.attachment_name),
-        w.session_id.as_bytes(),
-        &compressed,
-    ).map_err(|_| "无法加密保存录音附件")?;
+    vault
+        .save(
+            &dir.join("assets").join(&bundle.attachment_name),
+            w.session_id.as_bytes(),
+            &compressed,
+        )
+        .map_err(|_| "无法加密保存录音附件")?;
 
     // EV-7：同目录写可播放 WAV 副本，Markdown 相对链接指向它。
     let wav = decode_mulaw_to_wav(&compressed);

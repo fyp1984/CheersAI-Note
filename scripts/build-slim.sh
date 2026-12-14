@@ -22,17 +22,32 @@ pnpm -C "$DESKTOP" run tauri build --config src-tauri/models.slim.bundle.json --
 info "3/3 打包 DMG"
 bundle_dir="$(cargo metadata --format-version=1 --no-deps | python3 -c 'import json,sys;print(json.load(sys.stdin)["target_directory"])')/release/bundle"
 app="$bundle_dir/macos/CheersAI Note.app"
+# Optional local Vault runtime for internal macOS distribution.
+if [[ -n "${NOTE_VAULT_RUNTIME:-}" ]]; then
+  helper="$app/Contents/MacOS/vault-runtime-api"
+  install -m 755 "$NOTE_VAULT_RUNTIME" "$helper"
+  strip -S "$helper"
+  codesign --force --sign - "$helper"
+  mkdir -p "$app/Contents/Resources/Vault"
+  cp ../CheersAI-Vault/{LICENSE,NOTICE} "$app/Contents/Resources/Vault/"
+  codesign --force --sign - "$app"
+fi
 if ! codesign --verify --deep --strict "$app" 2>/dev/null; then
   codesign --force --sign - "$app"
 fi
 codesign --verify --deep --strict "$app"
 stage="$(mktemp -d)"
-trap 'rm -rf "$stage"' EXIT
+trap 'if ! mount | grep -Fq " on $stage/mount "; then rm -rf "$stage"; fi' EXIT
 mkdir -p "$stage/volume" "$bundle_dir/dmg-slim"
-ditto "$app" "$stage/volume/CheersAI Note.app"
+ditto --noextattr --norsrc "$app" "$stage/volume/CheersAI Note.app"
 ln -s /Applications "$stage/volume/Applications"
-hdiutil makehybrid -hfs -hfs-volume-name "CheersAI Note Slim" -o "$stage/volume.dmg" "$stage/volume"
-hdiutil convert "$stage/volume.dmg" -format UDZO -o "$stage/release.dmg"
+hdiutil create -srcfolder "$stage/volume" -fs HFS+ -format UDZO -volname "CheersAI Note Slim" "$stage/release.dmg"
 hdiutil verify "$stage/release.dmg"
+mkdir "$stage/mount"
+(
+  hdiutil attach -readonly -nobrowse -mountpoint "$stage/mount" "$stage/release.dmg"
+  trap 'hdiutil detach "$stage/mount"' EXIT
+  codesign --verify --deep --strict "$stage/mount/CheersAI Note.app"
+)
 mv "$stage/release.dmg" "$bundle_dir/dmg-slim/CheersAI Note-Slim-$(uname -m).dmg"
 info "瘦包已生成：$bundle_dir/dmg-slim/"

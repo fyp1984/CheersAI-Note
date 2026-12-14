@@ -1,0 +1,77 @@
+const assert=require("node:assert/strict");
+const {chromium}=require(process.env.PLAYWRIGHT_MODULE||"/tmp/node_modules/playwright-core");
+(async()=>{
+ const browser=await chromium.launch({executablePath:process.env.UAT_CHROME||process.env.HOME+"/Library/Caches/ms-playwright/chromium_headless_shell-1243/chrome-headless-shell-mac-arm64/chrome-headless-shell"});
+ const page=await browser.newPage({viewport:{width:960,height:700}});
+ page.setDefaultTimeout(5000);
+ const errors=[];
+ page.on("pageerror",e=>errors.push(String(e)));
+ const body="\n\n  嗯，嗯，$1 <讨论> & **不改**  \n今天开会\n\n今天开会\n我负责跟进\n待确认\n为什么？\n";
+ const doc="# 现场记录\n\n## 原文转写"+body+"## 清单体格式化\n\n## AI推荐提问\n1. 「今天开会」地点在哪？\n2. 「我负责跟进」的期限？\n3. 无引文？\n## 全文内容摘要\n摘要测试";
+ await page.addInitScript(doc=>{
+   window.writes=[];
+   window.__TAURI_INTERNALS__={transformCallback:()=>1,invoke:async(cmd)=>{
+     if(cmd==="recording_security_status")return {locked:false,autoUnlock:true};
+     if(cmd==="note_open")return doc;
+     if(cmd==="note_tree")return [{name:"demo.md",rel:"demo.md",is_dir:false,children:[]}];
+     if(cmd==="replay_load")return {tracks:[{source:"mix",rate:16000}],durationMs:20000,cuts:[5000],blocks:[100,900].map(start_ms=>({speaker:"me",anchor:{start_ms,end_ms:start_ms+500},text:"今天开会"}))};
+     if(cmd==="replay_audio")return new Int16Array(320000).fill(6).buffer;
+     if(["note_save","draft_save","replay_update"].includes(cmd))window.writes.push(cmd);
+   }};
+ },doc);
+ const L=s=>page.locator(s);
+ const open=async()=>{
+   await page.goto(process.env.QA_URL||"http://localhost:5199");
+   await page.getByText("demo.md",{exact:true}).click();
+   await L(".audio-edge").waitFor();
+ };
+ try{
+  await open();
+  const reconstruct=()=>L(".utterance").evaluateAll(nodes=>nodes.map(n=>n.textContent).join("\n"));
+  assert.equal(await reconstruct(),body);
+  assert.ok(await L(".mode-notes").isVisible());
+  assert.equal(await L(".voice-link").count(),2);
+  assert.ok(!((await L(".preview-host").innerText()).includes("地点在哪")));
+  await page.getByText("逐字原文",{exact:true}).first().click();
+  assert.equal(await reconstruct(),body.split("\n").filter(s=>s.trim()).join("\n"));
+  assert.equal(await L(".transcript-paragraph").count(),1);
+  assert.equal(await L(".voice-link").count(),2);
+  await L(".view-toggle button").first().click();
+  await page.getByText("副驾",{exact:true}).click();
+  assert.equal(await L(".question-card").count(),3);
+  assert.ok(!(await L(".voice-side").innerText()).includes("清单体"));
+  await L(".question-card").first().locator("button:first-child").click();
+  await page.getByText("第 2 处",{exact:true}).click();
+  assert.equal(await L(".utterance:focus").getAttribute("data-utterance"),"5");
+  await L(".question-card").nth(1).locator("button:first-child").click();
+  assert.equal(await L(".utterance:focus").textContent(),"我负责跟进");
+  assert.ok(await L(".question-card").last().locator("button:first-child").isDisabled());
+  console.log("PASS verbatim, repeats, markup, question-only, ambiguous and missing evidence");
+  const edge=L(".audio-edge button"),grip=L(".audio-grip"),region=L("#audio-regions");
+  const height=()=>region.evaluate(e=>e.clientHeight);
+  assert.equal(await height(),0);
+  await edge.click();
+  const start=await height();
+  const box=await grip.boundingBox();
+  await page.mouse.move(box.x+70,box.y+7);await page.mouse.down();
+  await page.mouse.move(box.x+70,box.y+49,{steps:5});await page.mouse.up();
+  if(process.env.QA_SCREENSHOT)await page.screenshot({path:process.env.QA_SCREENSHOT});
+  const resized=await height();
+  assert.equal(resized,start+42);
+  await L(".playbar [title=播放]").click();
+  await edge.click();assert.equal(await height(),0);
+  assert.ok(await L(".playbar [title=暂停播放]").isVisible());
+  await open();assert.equal(await height(),0);
+  await grip.press("Enter");assert.equal(await height(),resized);
+  await grip.press("ArrowUp");assert.equal(await height(),resized-16);
+  await grip.press("End");
+  await page.setViewportSize({width:870,height:556});await page.waitForTimeout(300);
+  assert.ok(await height()<=await L("main").evaluate(e=>e.clientHeight));
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await grip.press("Enter");assert.equal(await height(),0);
+  await page.waitForTimeout(950);
+  assert.deepEqual(await page.evaluate(()=>window.writes),[]);
+  assert.deepEqual(errors,[]);
+  console.log("PASS playback continuity, drag, height persistence, keyboard, 50% clamp, zero writes",start,resized);
+ }finally{await browser.close()}
+})().catch(e=>{console.error(e);process.exitCode=1});

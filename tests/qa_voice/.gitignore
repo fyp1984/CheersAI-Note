@@ -1,0 +1,18 @@
+/lane
+/probe.rs
+/*.cache
+/export.wav
+/master.pcm
+/cache/
+/hf/
+/node-compile-cache/
+
+/diarization/
+
+/robust_bin
+/robust_tests
+/realworld-temp/
+
+# Local audio fixtures and QA output
+/*.wav
+/*.log

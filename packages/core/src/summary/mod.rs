@@ -138,7 +138,9 @@ impl SummaryEngine {
         let mut items = Vec::new();
         for (index, block) in blocks.iter().enumerate() {
             for clause in split_clauses(&block.text) {
-                let Some(kind) = classify(&clause) else { continue };
+                let Some(kind) = classify(&clause) else {
+                    continue;
+                };
                 let (owner, deadline) = extract_owner_deadline(&clause);
                 let ref_ = SourceRef {
                     block_index: index,
@@ -193,27 +195,68 @@ impl SummaryEngine {
 
 /// 中文Clause切分：按句读标点与换行，保留有意义短句。
 pub fn split_clauses(text: &str) -> Vec<String> {
-    text.split(|c: char| matches!(c, '，' | '。' | '；' | '、' | '！' | '？' | '\n' | ',' | ';' | '.'))
-        .map(|s| s.trim().to_string())
-        .filter(|s| s.chars().count() >= 2)
-        .collect()
+    text.split(|c: char| {
+        matches!(
+            c,
+            '，' | '。' | '；' | '、' | '！' | '？' | '\n' | ',' | ';' | '.'
+        )
+    })
+    .map(|s| s.trim().to_string())
+    .filter(|s| s.chars().count() >= 2)
+    .collect()
 }
 
 /// 关键词分类（确定性；中文优先）。四类均可命中。
 pub fn classify(clause: &str) -> Option<ItemKind> {
     let has = |words: &[&str]| words.iter().any(|w| clause.contains(w));
-    if has(&["决定", "确定", "结论", "拍板", "达成一致", "就这么定", "最终选"]) {
+    if has(&[
+        "决定",
+        "确定",
+        "结论",
+        "拍板",
+        "达成一致",
+        "就这么定",
+        "最终选",
+    ]) {
         Some(ItemKind::Decision)
     } else if has(&[
-        "行动项", "待办", "负责", "跟进", "下周", "明天", "之前完成", "截止", "由谁",
-        "owner", "deadline", "落实", "执行",
+        "行动项",
+        "待办",
+        "负责",
+        "跟进",
+        "下周",
+        "明天",
+        "之前完成",
+        "截止",
+        "由谁",
+        "owner",
+        "deadline",
+        "落实",
+        "执行",
     ]) {
         Some(ItemKind::Action)
-    } else if has(&["待定", "未定", "暂缓", "有争议", "再看看", "留待", "悬而未决"]) {
+    } else if has(&[
+        "待定",
+        "未定",
+        "暂缓",
+        "有争议",
+        "再看看",
+        "留待",
+        "悬而未决",
+    ]) {
         Some(ItemKind::Open)
     } else if has(&[
-        "追问", "需要确认", "问题是", "为什么", "如何", "怎么", "存疑", "风险", "依据是什么",
-        "证据", "前提",
+        "追问",
+        "需要确认",
+        "问题是",
+        "为什么",
+        "如何",
+        "怎么",
+        "存疑",
+        "风险",
+        "依据是什么",
+        "证据",
+        "前提",
     ]) {
         Some(ItemKind::FollowUp)
     } else {
@@ -228,8 +271,8 @@ pub fn extract_owner_deadline(clause: &str) -> (Option<String>, Option<String>) 
             if let Some(pos) = text.find(key) {
                 let rest = &text[pos + key.len()..];
                 let value = rest
-                    .trim_start_matches(|c: char| matches!(c, ':' | '：' | ' '))
-                    .split(|c: char| matches!(c, '，' | '。' | '；' | ' ' | ',' | ';'))
+                    .trim_start_matches([':', '：', ' '])
+                    .split(['，', '。', '；', ' ', ',', ';'])
                     .next()
                     .unwrap_or("");
                 if !value.is_empty() && value.chars().count() <= 24 {
@@ -244,8 +287,8 @@ pub fn extract_owner_deadline(clause: &str) -> (Option<String>, Option<String>) 
         for key in keys {
             if let Some(pos) = text.find(key) {
                 let value = text[..pos]
-                    .trim_end_matches(|c: char| matches!(c, '：' | ':' | ' ' | '，' | '。' | '；'))
-                    .rsplit(|c: char| matches!(c, '，' | '。' | '；' | ' ' | '：' | ':'))
+                    .trim_end_matches(['：', ':', ' ', '，', '。', '；'])
+                    .rsplit(['，', '。', '；', ' ', '：', ':'])
                     .next()
                     .unwrap_or("");
                 if !value.is_empty() && value.chars().count() <= 24 {

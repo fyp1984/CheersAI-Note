@@ -55,7 +55,9 @@ impl SessionStore {
 
     fn next_seq(&self, id: &str) -> usize {
         let mut cache = self.seq_cache.lock().unwrap_or_else(|e| e.into_inner());
-        *cache.entry(id.to_string()).or_insert_with(|| self.count_blocks(id))
+        *cache
+            .entry(id.to_string())
+            .or_insert_with(|| self.count_blocks(id))
     }
 
     fn session_dir(&self, id: &str) -> PathBuf {
@@ -87,7 +89,8 @@ impl SessionStore {
                 .unwrap_or(0),
             block_count: 0,
         };
-        fs::create_dir_all(self.session_dir(&meta.id)).map_err(|_| "无法创建会话目录".to_string())?;
+        fs::create_dir_all(self.session_dir(&meta.id))
+            .map_err(|_| "无法创建会话目录".to_string())?;
         self.write_meta(&meta)?;
         Ok(meta)
     }
@@ -177,12 +180,13 @@ impl SessionStore {
             }
         }
         let bytes = serde_json::to_vec(&stored).map_err(|_| "会话 block 序列化失败".to_string())?;
-        self.crypto.save(
-            &self.block_path(id, seq),
-            &Self::context(id, &format!("b{seq:08}")),
-            &bytes,
-        )
-        .map_err(|_| "会话 block 加密保存失败".to_string())?;
+        self.crypto
+            .save(
+                &self.block_path(id, seq),
+                &Self::context(id, &format!("b{seq:08}")),
+                &bytes,
+            )
+            .map_err(|_| "会话 block 加密保存失败".to_string())?;
         if let Ok(mut cache) = self.seq_cache.lock() {
             cache.insert(id.to_string(), seq + 1);
         }
@@ -252,10 +256,7 @@ mod tests {
     fn append_is_oplog_constant_cost() {
         // 1000 次追加若仍为 O(n²) 会明显变慢；此测试只验证结构与计数正确。
         let dir = tempfile::tempdir().unwrap();
-        let store = SessionStore::new(
-            dir.path(),
-            CryptoVault::unlock(CryptoVault::generate_key()),
-        );
+        let store = SessionStore::new(dir.path(), CryptoVault::unlock(CryptoVault::generate_key()));
         let meta = store.create("op log", "meeting").unwrap();
         for i in 0..1000u64 {
             let b = TranscribedBlock {

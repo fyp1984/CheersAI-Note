@@ -12,7 +12,11 @@ use std::time::Instant;
 
 fn block(i: u64) -> TranscribedBlock {
     TranscribedBlock {
-        speaker: if i % 2 == 0 { SourceLabel::Them } else { SourceLabel::Me },
+        speaker: if i.is_multiple_of(2) {
+            SourceLabel::Them
+        } else {
+            SourceLabel::Me
+        },
         anchor: TimeAnchor::new(i * 1000, i * 1000 + 900),
         // 每 5 个 block 注入一个可归类条目，模拟真实对话密度。
         text: match i % 5 {
@@ -32,10 +36,7 @@ fn block(i: u64) -> TranscribedBlock {
 #[test]
 fn two_hour_equivalent_session_is_stable() {
     let dir = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(
-        dir.path(),
-        CryptoVault::unlock(CryptoVault::generate_key()),
-    );
+    let store = SessionStore::new(dir.path(), CryptoVault::unlock(CryptoVault::generate_key()));
     let meta = store.create("2h 压测", "meeting").unwrap();
     let mut engine = SummaryEngine::default();
     let start = Instant::now();

@@ -7,3 +7,7 @@
 - 输出格式：`checklist`（`##` 分区 + `- [ ]` 待办）。
 - **不出域**：`requires_outbound: false`；任何大模型调用仍经内核零脱敏。
 - 品牌合规：未取得联名授权前使用中性名。
+
+1.1 新增本地保真阅读模式，见 SKILL.md 与 rules.json。既有提炼模式不写回原文区。
+
+桌面端清单摘录使用独立的 prompts/extractive.md，由 checklist_skill.rs 编译嵌入。阅读分点和提炼方式见 SKILL.md。阅读标签、会议分类和来源校验均为产品约定。

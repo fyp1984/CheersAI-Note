@@ -1,0 +1,22 @@
+# Skill 包：清单体笔记（中性名）
+#
+# 说明：本 Skill 承载「内容与格式」，决定内核二/内核三的输出结构——
+# 把现场对话按知识体系结构化为清单体笔记与追问清单。
+# 品牌合规：未取得联名授权前使用中性名；对外联名品牌表述在授权后由发布配置注入。
+# 出域：Skill 一律不得声明出域权限，任何出域仍走内核零。
+id: yitang-checklist-notes
+name: 清单体笔记
+version: 1.0.0
+locale: zh-CN
+triggers:
+  - always
+  - on_manual
+format: checklist
+depends_on:
+  - kernel_2
+  - kernel_3
+requires_outbound: false   # 固定为 false，不可覆盖；出域由内核零统一管控
+prompts:
+  summary: prompts/summary.md
+  question: prompts/question.md
+tools: []

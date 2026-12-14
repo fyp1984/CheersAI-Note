@@ -1,5 +1,6 @@
 //! Only this module may construct and transmit a model request.
 mod crypto;
+mod redacted_cache;
 pub use crypto::CryptoVault;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -55,18 +56,36 @@ fn decode<T: serde::de::DeserializeOwned>(response: ureq::Response) -> Option<T>
 }
 
 pub struct RedactionProvider {
-    port: u16,
+    address: std::net::SocketAddrV4,
     agent: ureq::Agent,
 }
 impl RedactionProvider {
     pub fn loopback(port: u16) -> Self {
         Self {
-            port,
+            address: std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, port),
             agent: client(),
         }
     }
+    pub fn at(address: std::net::SocketAddrV4) -> Result<Self, PrivacyError> {
+        let ip = address.ip();
+        if address.port() == 0 || (*ip != std::net::Ipv4Addr::LOCALHOST && !ip.is_private()) {
+            return Err(PrivacyError::Vault);
+        }
+        Ok(Self {
+            address,
+            agent: client(),
+        })
+    }
+    pub fn cache_scope(&self) -> String {
+        let scheme = if self.address.ip().is_loopback() {
+            "http"
+        } else {
+            "https"
+        };
+        format!("{scheme}://{}", self.address)
+    }
     fn endpoint(&self) -> String {
-        format!("http://127.0.0.1:{}/api/v1/note/redaction", self.port)
+        format!("{}/api/v1/note/redaction", self.cache_scope())
     }
     pub fn health(&self) -> Result<(), PrivacyError> {
         #[derive(Deserialize)]
@@ -104,6 +123,14 @@ impl RedactionProvider {
         if reply.protocol != PROTOCOL || !reply.redacted || reply.text.trim().is_empty() {
             return Err(PrivacyError::Vault);
         }
+        // Refuse a contradictory success response rather than leaking known originals.
+        if reply
+            .mapping
+            .iter()
+            .any(|m| !m.original.is_empty() && reply.text.contains(&m.original))
+        {
+            return Err(PrivacyError::Vault);
+        }
         Ok((RedactedText(reply.text), reply.mapping))
     }
 }
@@ -117,16 +144,9 @@ struct Mapping {
 #[serde(transparent)]
 struct RedactedText(String);
 
-struct Verified;
-impl Serialize for Verified {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_bool(true)
-    }
-}
 #[derive(Serialize)]
 struct LlmRequest<'a> {
     model: &'a str,
-    redacted: Verified,
     messages: [Message<'a>; 1],
 }
 #[derive(Serialize)]
@@ -138,7 +158,6 @@ impl<'a> LlmRequest<'a> {
     fn new(model: &'a str, text: &'a RedactedText) -> Self {
         Self {
             model,
-            redacted: Verified,
             messages: [Message {
                 role: "user",
                 content: text,
@@ -148,6 +167,7 @@ impl<'a> LlmRequest<'a> {
 }
 #[derive(Clone, Copy, Serialize)]
 pub enum Caller {
+    Notes,
     Summary,
     Checklist,
     Copilot,
@@ -164,6 +184,13 @@ struct AuditEntry<'a> {
     redacted: bool,
     model: &'a str,
     token_count: Option<u64>,
+    prompt_tokens: Option<u64>,
+    completion_tokens: Option<u64>,
+    elapsed_ms: Option<u64>,
+    skill: Option<&'a str>,
+    provider: Option<&'a str>,
+    request_id: &'a str,
+    cache_hit: bool,
     source_hash: String,
     status: &'static str,
 }
@@ -177,8 +204,33 @@ impl OutboundGate<'_> {
         endpoint: &Url,
         api_key: Option<&str>,
     ) -> Result<String, PrivacyError> {
+        self.send_tagged(
+            caller,
+            text,
+            model,
+            endpoint,
+            api_key,
+            None,
+            None,
+            Uuid::new_v4(),
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_tagged(
+        &self,
+        caller: Caller,
+        text: &str,
+        model: &str,
+        endpoint: &Url,
+        api_key: Option<&str>,
+        skill: Option<&str>,
+        provider: Option<&str>,
+        request: Uuid,
+    ) -> Result<String, PrivacyError> {
+        let started = std::time::Instant::now();
         let dir = self.directory.join("audit");
         fs::create_dir_all(&dir)?;
+        let request_id = request.to_string();
         let mut audit = AuditEntry {
             timestamp: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -188,10 +240,17 @@ impl OutboundGate<'_> {
             redacted: false,
             model,
             token_count: None,
+            request_id: &request_id,
+            skill,
+            provider,
+            elapsed_ms: None,
+            prompt_tokens: None,
+            completion_tokens: None,
+            cache_hit: false,
             source_hash: format!("{:x}", Sha256::digest(text.as_bytes())),
             status: "started",
         };
-        let request_id = Uuid::new_v4().to_string();
+
         let id = request_id.as_str();
         let path = dir.join(format!("{id}.json"));
         let record = |entry: &AuditEntry| -> Result<(), PrivacyError> {
@@ -204,12 +263,11 @@ impl OutboundGate<'_> {
         };
         record(&audit)?;
         let result = (|| {
-            if endpoint.scheme() != "https"
-                && !(endpoint.scheme() == "http" && endpoint.host_str() == Some("127.0.0.1"))
-            {
+            let lan = crate::model::pinned_ollama(self.directory, endpoint);
+            if !(crate::model::allowed_endpoint(endpoint) || (lan && api_key.is_none())) {
                 return Err(PrivacyError::Model);
             }
-            let (masked, mapping) = self.provider.ok_or(PrivacyError::Vault)?.redact(text)?;
+            let (masked, mapping, revision) = self.prepare_redacted(text, &mut audit)?;
             let map = serde_json::to_vec(&mapping).map_err(|_| PrivacyError::Storage)?;
             self.crypto.save(
                 &self.directory.join("mapping").join(id),
@@ -220,7 +278,9 @@ impl OutboundGate<'_> {
             audit.status = "dispatching";
             record(&audit)?;
             let agent = client();
-            let mut req = agent.post(endpoint.as_str());
+            let mut req = agent
+                .post(endpoint.as_str())
+                .timeout(Duration::from_secs(120));
             if let Some(key) = api_key {
                 req = req.set("Authorization", &format!("Bearer {key}"));
             }
@@ -231,7 +291,9 @@ impl OutboundGate<'_> {
             }
             #[derive(Deserialize)]
             struct Usage {
-                total_tokens: u64,
+                total_tokens: Option<u64>,
+                prompt_tokens: Option<u64>,
+                completion_tokens: Option<u64>,
             }
             #[derive(Deserialize)]
             struct Choice {
@@ -241,21 +303,34 @@ impl OutboundGate<'_> {
             struct Content {
                 content: String,
             }
-            let wire = serde_json::to_value(LlmRequest::new(model, &masked))
+            let mut wire = serde_json::to_value(LlmRequest::new(model, &masked))
                 .map_err(|_| PrivacyError::Model)?;
+            if lan {
+                wire["temperature"] = serde_json::json!(0.15);
+                wire["max_tokens"] = serde_json::json!(1600);
+            }
+            self.check_revision(&revision)?;
             let response: Completion = req
                 .send_json(wire)
                 .ok()
                 .and_then(decode)
                 .ok_or(PrivacyError::Model)?;
-            audit.token_count = response.usage.map(|u| u.total_tokens);
+            if let Some(u) = response.usage {
+                audit.prompt_tokens = u.prompt_tokens;
+                audit.completion_tokens = u.completion_tokens;
+                audit.token_count = u
+                    .total_tokens
+                    .or_else(|| u.prompt_tokens?.checked_add(u.completion_tokens?));
+            }
             response
                 .choices
                 .into_iter()
                 .next()
                 .map(|c| c.message.content)
+                .filter(|s| !s.trim().is_empty())
                 .ok_or(PrivacyError::Model)
         })();
+        audit.elapsed_ms = Some(started.elapsed().as_millis() as u64);
         audit.status = match &result {
             Ok(_) => "completed",
             Err(PrivacyError::Vault) => "vault_blocked",

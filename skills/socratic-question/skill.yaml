@@ -1,6 +1,6 @@
 id: socratic-question
 name: 苏格拉底式提问
-version: 1.0.0
+version: 1.1.0
 locale: zh-CN
 format: question-list
 triggers: [on_manual]
@@ -8,3 +8,9 @@ depends_on: [kernel_3]
 requires_outbound: false
 prompts:
   question: prompts/question.md
+
+strategies:
+  socratic: prompts/socratic.md
+  interview: prompts/interview.md
+  decision: prompts/decision.md
+  risk: prompts/risk.md

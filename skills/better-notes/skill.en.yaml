@@ -1,0 +1,25 @@
+# Skill package: Better Notes
+#
+# Follow the project's directory and file management guidelines and Better Notes
+# dotted numbering rules to name and organize archived Markdown and attachments.
+# These rules cover content and formatting only. They add no new features.
+# Skills cannot request outbound access. Kernel 0 handles all outbound traffic.
+id: better-notes
+name: Better Notes
+version: 1.0.0
+locale: zh-CN
+triggers:
+  - on_manual
+  - on_archive
+format: markdown
+depends_on:
+  - kernel_2
+requires_outbound: false   # Always false. Overrides are prohibited.
+prompts:
+  archive: prompts/archive.md
+naming:
+  primary_pattern: "NN. Keyword: Description"  # Use a full-width colon in the original. NN indicates reading order.
+  alternate_pattern: "YYMMDD-Topic"            # Use when project context is unavailable.
+  confidence_confirm_threshold: 0.9            # Ask for human confirmation below this threshold.
+  media_dir: assets
+tools: []

@@ -27,7 +27,7 @@ impl EchoReference {
             .unwrap()
             .iter()
             .rev()
-            .find(|(t, _)| *t <= at && at - *t < 20)
+            .find(|(t, _)| *t <= at && at - *t < 10)
             .map(|(_, v)| *v)
             .unwrap_or([0.0; FRAME])
     }
@@ -111,5 +111,41 @@ impl MicrophoneFilter {
             .process_capture_f32(&[&cleaned], &mut [&mut out])
             .expect("fixed mono AGC frame");
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_system_frame_does_not_replay_previous_audio() {
+        let reference = EchoReference::default();
+        let repeated = std::array::from_fn(|i| (i as f32 * 0.12).sin() * 0.2);
+        reference.push(3, repeated);
+        reference.push(23, repeated);
+        // The microphone starts 4 ms later. Preserve the actual repetition.
+        assert_eq!(reference.at(7), repeated);
+        assert_eq!(reference.at(17), [0.; FRAME]);
+        assert_eq!(reference.at(27), repeated);
+    }
+
+    #[test]
+    fn repeated_render_audio_does_not_enter_silent_mic() {
+        let reference = EchoReference::default();
+        let mut mic = MicrophoneFilter::new(reference.clone());
+        let tone: [f32; FRAME] = std::array::from_fn(|i| (i as f32 * 0.12).sin() * 0.2);
+        let mut projection = 0.;
+        let mut energy = 0.;
+        for at in (0..500).step_by(10) {
+            reference.push(at, tone);
+            let output = mic.apply(at, &[0.; FRAME]);
+            for (sample, render) in output.into_iter().zip(tone) {
+                projection += sample * render;
+                energy += render * render;
+            }
+        }
+        // AEC can add comfort noise. Measure coherent leakage of the render tone.
+        assert!(projection.abs() < energy * 0.001);
     }
 }

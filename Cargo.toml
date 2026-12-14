@@ -31,3 +31,23 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 lto = true
 codegen-units = 1
 strip = true
+
+# Keep desktop UI/debug assertions intact while exercising the same optimized
+# audio and encryption hot paths during local development and native UAT.
+[profile.dev.package.cheersai-note-core]
+opt-level = 2
+
+[profile.dev.package.aes]
+opt-level = 3
+
+[profile.dev.package.polyval]
+opt-level = 3
+
+[profile.dev.package.ghash]
+opt-level = 3
+
+[profile.dev.package.aes-gcm]
+opt-level = 3
+
+[profile.dev.package.ctr]
+opt-level = 3

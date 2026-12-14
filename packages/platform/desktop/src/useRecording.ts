@@ -1,114 +1,167 @@
-// 录音接线（D-026 + 反馈）：start/pause/resume/stop；暂停后继续在原内容上追加，不清空。
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
-import { useReplay, type Block, type Word } from "./useReplay";
+import { pendingQuestion } from "./questionActions";
+import type { Block, Word } from "./useReplay";
 
 type Event =
   | { kind: "block"; value: Block }
   | { kind: "error"; value: string }
+  | { kind: "quality"; value: string }
   | { kind: "aligned"; value: { id: string; words: Word[] } }
   | { kind: "stopped" };
-
-export type RecordingState = "idle" | "starting" | "active" | "paused" | "stopping";
+export type RecordingState = "idle" | "starting" | "active" | "paused" | "stopping" | "interrupted";
 
 export function useRecording(onTranscript: (text: string) => void) {
   const [state, setState] = useState<RecordingState>("idle");
   const [error, setError] = useState("");
+  const [quality, setQuality] = useState<string[]>([]);
   const [seconds, setSeconds] = useState(0);
-  const blocks = useRef<Block[]>([]);
-  const replay = useReplay([], () => undefined);
-  const [lines, setLines] = useState<{ text: string; start: number }[]>([]);
   const timer = useRef<ReturnType<typeof setInterval>>();
-  const gen = useRef(0);
-  const partial = useRef("");
-  // 会话累计文本：暂停/继续时保留，只有全新开始才清空。
-  const committed = useRef<string>("");
+  const generation = useRef(0);
+  const busy = useRef(false);
+  const finished = useRef<Promise<Block[]>>();
+  const manual = useRef(false);
+  const insert=useRef<(question:string)=>void>();
+  const insertQuestion=useCallback((question:string)=>{
+    if(!busy.current || manual.current || !insert.current || !question.trim() || /[\r\n]/.test(question))return false;
+    insert.current(question);
+    return true;
+  },[]);
+  const confirmed=useRef("");
+  useEffect(() => () => { clearInterval(timer.current); generation.current++; }, []);
+  const tick = () => { clearInterval(timer.current); timer.current = setInterval(() => setSeconds(s => s + 1), 1000); };
 
-  const flush = useCallback(() => {
-    setLines(blocks.current.map((b) => ({ text: b.text, start: b.anchor.start_ms })));
-    const parts = blocks.current.map((b) => b.text);
-    if (partial.current.trim()) parts.push(partial.current);
-    const session = parts.join("\n");
-    onTranscript((committed.current ? committed.current + "\n" : "") + session);
-  }, [onTranscript]);
-
-  const beginCapture = useCallback(async (consent: boolean, microphone: boolean) => {
-    const id = ++gen.current;
-    setError("");
+  const start = useCallback(async (existing: string, source:"mic"|"system"|"mix",mandarin=false) => {
+    if (busy.current) return;
+    busy.current = true;
+    manual.current = false;
+    confirmed.current=existing;
+    setSeconds(0);
     setState("starting");
+    setError("");
+    setQuality([]);
+    const id = ++generation.current;
+    const blocks: Block[] = [];
+    const partial = new Map<string,string>();
+    // Bind manual lines to the last confirmed block by identity. Its index
+    // can change when a second speaker finalizes an earlier utterance.
+    const questions=new Map<Block|undefined,string[]>();
+    let displayed=false;
+    const newline=existing.includes("\r\n")?"\r\n":"\n";
+    const prefix=existing+(existing.endsWith("\n")?"":newline);
+    const flush = () => {
+      const rows=[...(questions.get(undefined)??[])];
+      for(const b of blocks){
+        rows.push(b.text);
+        const after=questions.get(b);
+        if(after)rows.push(...after);
+      }
+      confirmed.current=rows.length?prefix+rows.join(newline)+newline:existing;
+      const interim=Array.from(partial.values()).filter(Boolean);
+      if(!displayed && !rows.length && !interim.length)return;
+      displayed=true;
+      onTranscript(interim.length?(rows.length?confirmed.current:prefix)+interim.join(newline)+newline:confirmed.current);
+    };
+    insert.current=question=>{
+      const anchor=blocks.at(-1);
+      const after=questions.get(anchor)??[];
+      after.push(pendingQuestion(question));
+      questions.set(anchor,after);
+      flush();
+    };
+    let ended = false;
+    let started = false;
     try {
-      blocks.current = [];
-      partial.current = "";
+      const comps = await invoke<{ id:string; installed:boolean; reason:string|null }[]>("component_list");
+      const asr = comps.find(c => c.id === "asr_pack");
+      if (!asr?.installed) throw new Error(asr?.reason || "请在设置中安装本地转写组件");
       const channel = new Channel<Event>();
-      channel.onmessage = (e) => {
-        if (gen.current !== id) return;
-        if (e.kind === "stopped") { setState("idle"); flush(); return; }
-        if (e.kind === "error") { setError(e.value); return; }
-        if (e.kind === "aligned") {
-          blocks.current = blocks.current.map((b) => (b.clip_id === e.value.id ? { ...b, words: e.value.words } : b));
+      finished.current = new Promise(resolve => {
+        channel.onmessage = e => {
+          if (generation.current !== id || ended) return;
+          if (e.kind === "quality") {
+            setQuality(prev => prev.includes(e.value) ? prev : [...prev, e.value]);
+            return;
+          }
+          if (e.kind === "error") { setError(e.value); return; }
+          if (e.kind === "stopped") {
+            ended = true;
+            clearInterval(timer.current);
+            if (partial.size) setError("录音结束时存在未确认的转写，请核对原音");
+            flush();
+            resolve(blocks);
+            if (started && !manual.current) setState("interrupted");
+            return;
+          }
+          if (e.kind === "aligned") {
+            const b = blocks.find(b => b.clip_id === e.value.id);
+            if (b) b.words = e.value.words;
+            return;
+          }
+          const b = e.value;
+          if (b.finalized) {
+            partial.delete(b.speaker);
+            if (b.text.trim()) blocks.push(b);
+            blocks.sort((a,b) => a.anchor.start_ms - b.anchor.start_ms);
+          } else partial.set(b.speaker,b.text);
           flush();
-          return;
-        }
-        if (e.value.finalized) { blocks.current = [...blocks.current, e.value]; partial.current = ""; flush(); }
-        else { partial.current = e.value.text; flush(); }
-      };
-      await invoke<number>("start_capture", { microphone, consent, events: channel });
-      if (gen.current !== id) return;
-      setState("active");
-      timer.current = setInterval(() => setSeconds((s) => s + 1), 1000);
+        };
+      });
+      await invoke("start_capture", { microphone:source!=="system", systemAudio:source!=="mic", mandarin, consent:true, events:channel });
+      started=true;
+      if(ended && generation.current===id) setState("interrupted");
+      if (!ended && generation.current === id) { setSeconds(0); setState("active"); tick(); }
     } catch (e) {
+      generation.current++;
+      insert.current=undefined;
+      busy.current = false;
       setState("idle");
       setError(String(e));
     }
-  }, [flush]);
+  }, [onTranscript]);
 
-  /** 全新开始：清空此前所有内容。 */
-  const start = useCallback(async (consent: boolean, microphone: boolean) => {
-    const comps = await invoke<{ id: string; installed: boolean; reason: string | null }[]>("component_list").catch(() => []);
-    const asr = comps.find((c) => c.id === "asr_pack");
-    if (!asr?.installed) { setState("idle"); setError(asr?.reason ?? "转写组件未就绪，请在设置中指定本地资源或下载安装"); return; }
-    // 不清空 committed：若调用方已 seed 既有内容，则在其后追加。
-    await beginCapture(consent, microphone);
-  }, [beginCapture]);
-
-  /** 暂停：保留已转写内容，停止采集。 */
-  const pause = useCallback(async () => {
-    if (state !== "active") return;
-    try { await invoke("pause_capture", { paused: true }); } catch (e) { setError(String(e)); }
-    clearInterval(timer.current);
-    // 把当前会话已出字固定进 committed，继续录音时在其后追加。
-    setLines(blocks.current.map((b) => ({ text: b.text, start: b.anchor.start_ms })));
-    const parts = blocks.current.map((b) => b.text);
-    if (partial.current.trim()) parts.push(partial.current);
-    const session = parts.join("\n");
-    if (session.trim()) committed.current = (committed.current ? committed.current + "\n" : "") + session;
-    blocks.current = []; partial.current = "";
-    setState("paused");
-  }, [state]);
-
-  /** 继续：在已固定内容基础上追加，不重启采集设备（若设备仍在则直接续播）。 */
-  const resume = useCallback(async () => {
-    if (state !== "paused") return;
+  const changePause = async (paused:boolean) => {
     try {
-      await invoke("pause_capture", { paused: false });
-      setState("active");
-      timer.current = setInterval(() => setSeconds((s) => s + 1), 1000);
-    } catch {
-      // 设备已释放：重新开始采集（不清空 committed）
-      await beginCapture(true, true);
-    }
-  }, [state, beginCapture]);
-
-  const stop = useCallback(async () => {
+      await invoke("pause_capture", { paused });
+      if (!busy.current || manual.current) return;
+      if (paused) clearInterval(timer.current); else tick();
+      setState(paused ? "paused" : "active");
+    } catch(e) { setError(String(e)); }
+  };
+  const stop = async () => {
+    if (!finished.current || manual.current) throw new Error("没有可停止的录音");
+    manual.current = true;
     setState("stopping");
     clearInterval(timer.current);
-    try { await invoke("stop_capture"); } catch (e) { setError(String(e)); }
-    setState("idle");
-    committed.current = "";
-  }, []);
-
-  /** 录音前注入已有正文，录音在其后追加（不清空原内容）。 */
-  const seed = useCallback((existing: string) => { committed.current = existing.trim(); }, []);
-
-  return { state, error, seconds, lines, seed, start, pause, resume, stop, replay };
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const hasAudio = await invoke<boolean | undefined>("stop_capture");
+      // Only a native, explicit empty result can dismiss the session. An error
+      // (or an older backend returning void) must leave pending audio recoverable.
+      if (hasAudio === false) {
+        generation.current++;
+        insert.current=undefined;
+        busy.current = false;
+        finished.current = undefined;
+        setState("idle");
+        setQuality([]);
+        setError("没有收到音频，请检查设备和权限后重新录音");
+        return null;
+      }
+      const blocks=await Promise.race([finished.current, new Promise<never>((_,reject) => {
+        timeout = setTimeout(() => reject(new Error("未收到录音结束事件，请检查音轨")), 10000);
+      })]);
+      insert.current=undefined;
+      busy.current=false;
+      setState("idle");
+      return blocks;
+    } catch(e){
+      manual.current=false;
+      setState("interrupted");
+      throw e;
+    } finally {
+      clearTimeout(timeout);
+    }
+  };
+  return {insertQuestion,state,error,quality,seconds,confirmed,start,pause:()=>changePause(true),resume:()=>changePause(false),stop};
 }

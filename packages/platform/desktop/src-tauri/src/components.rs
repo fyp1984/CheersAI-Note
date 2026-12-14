@@ -26,11 +26,19 @@ pub struct ComponentView {
 }
 
 fn root(app: &AppHandle) -> Result<PathBuf, String> {
-    app.path().app_local_data_dir().map_err(|_| "无法访问应用数据目录".into())
+    app.path()
+        .app_local_data_dir()
+        .map_err(|_| "无法访问应用数据目录".into())
 }
 
 fn state_view(s: ComponentState) -> ComponentView {
-    ComponentView { label: s.id.label(), id: s.id, installed: s.installed, path: s.path, reason: s.reason }
+    ComponentView {
+        label: s.id.label(),
+        id: s.id,
+        installed: s.installed,
+        path: s.path,
+        reason: s.reason,
+    }
 }
 
 fn local_resources_file(app: &AppHandle) -> Result<PathBuf, String> {
@@ -40,12 +48,17 @@ fn local_resources_file(app: &AppHandle) -> Result<PathBuf, String> {
 fn read_local_root(app: &AppHandle) -> Option<PathBuf> {
     let s = fs::read_to_string(local_resources_file(app).ok()?).ok()?;
     let s = s.trim();
-    if s.is_empty() { None } else { Some(PathBuf::from(s)) }
+    if s.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(s))
+    }
 }
 
 fn write_local_root(app: &AppHandle, dir: &str) -> Result<(), String> {
     let f = local_resources_file(app)?;
-    fs::create_dir_all(f.parent().unwrap_or(std::path::Path::new("."))).map_err(|_| "无法创建配置目录".to_string())?;
+    fs::create_dir_all(f.parent().unwrap_or(std::path::Path::new(".")))
+        .map_err(|_| "无法创建配置目录".to_string())?;
     let tmp = f.with_extension("tmp");
     fs::write(&tmp, dir).map_err(|_| "无法写入".to_string())?;
     fs::rename(&tmp, &f).map_err(|_| "落盘失败".to_string())
@@ -56,8 +69,13 @@ pub fn init(app: &AppHandle) -> Result<ComponentStateResource, String> {
     let components_root = ensure_components_dir(app)?;
     let resource_root = app.path().resource_dir().unwrap_or_default();
     let local = read_local_root(app).or_else(autodetect_local_root);
-    let resolver = ComponentResolver::new(components_root.clone(), resource_root.clone()).with_local_root(local);
-    Ok(ComponentStateResource { resolver: Mutex::new(resolver), components_root, resource_root })
+    let resolver = ComponentResolver::new(components_root.clone(), resource_root.clone())
+        .with_local_root(local);
+    Ok(ComponentStateResource {
+        resolver: Mutex::new(resolver),
+        components_root,
+        resource_root,
+    })
 }
 
 #[tauri::command]
@@ -81,9 +99,8 @@ pub fn component_verify(path: String, sha256: String) -> Result<(), String> {
 
 #[tauri::command]
 pub fn component_install(manifest_url: String, sha256: String) -> Result<(), String> {
-    probe_url(&manifest_url)?;
-    let _ = sha256;
-    Ok(())
+    let _ = (manifest_url, sha256);
+    Err("请在设置中选择已下载的本地资源目录，尚未安装组件".into())
 }
 
 /// D-025：设置本地扩展包资源目录（含 models/ 与 alignment-runtime/）。
@@ -102,7 +119,8 @@ pub fn component_set_local_root(
     let local = if trimmed.is_empty() { None } else { Some(path) };
     {
         let mut guard = rs.resolver.lock().unwrap_or_else(|e| e.into_inner());
-        *guard = ComponentResolver::new(rs.components_root.clone(), rs.resource_root.clone()).with_local_root(local);
+        *guard = ComponentResolver::new(rs.components_root.clone(), rs.resource_root.clone())
+            .with_local_root(local);
     }
     Ok(component_list(rs))
 }
@@ -128,9 +146,14 @@ fn autodetect_local_root() -> Option<PathBuf> {
         for _ in 0..8 {
             if let Some(parent) = p.parent() {
                 let c = parent.join("models");
-                if c.is_dir() { candidates.push(parent.to_path_buf()); break; }
+                if c.is_dir() {
+                    candidates.push(parent.to_path_buf());
+                    break;
+                }
                 p = parent;
-            } else { break; }
+            } else {
+                break;
+            }
         }
     }
     // 常见用户目录
@@ -141,7 +164,9 @@ fn autodetect_local_root() -> Option<PathBuf> {
             "CheersAI-Note",
         ] {
             let c = home.join(sub);
-            if c.join("models").is_dir() { candidates.push(c); }
+            if c.join("models").is_dir() {
+                candidates.push(c);
+            }
         }
     }
     candidates.into_iter().next()
