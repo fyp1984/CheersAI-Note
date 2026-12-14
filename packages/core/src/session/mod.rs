@@ -150,7 +150,7 @@ impl SessionStore {
                 out.push(meta);
             }
         }
-        out.sort_by(|a, b| b.created_ms.cmp(&a.created_ms));
+        out.sort_by_key(|entry| std::cmp::Reverse(entry.created_ms));
         Ok(out)
     }
 

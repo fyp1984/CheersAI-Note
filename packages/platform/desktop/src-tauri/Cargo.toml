@@ -26,10 +26,11 @@ cpal = "=0.18.2"
 tauri-plugin-dialog = "2.9.0"
 semver = "1"
 
-[target.'cfg(target_os = "macos")'.dependencies]
 url = "2"
-tauri-plugin-updater = { version = "=2.14.1", default-features = false, features = ["rustls-tls", "zip", "system-proxy"] }
 ureq = { version = "2.12", features = ["json"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+tauri-plugin-updater = { version = "=2.14.1", default-features = false, features = ["rustls-tls", "zip", "system-proxy"] }
 keyring = { version = "3.6", features = ["apple-native"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]

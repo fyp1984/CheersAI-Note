@@ -24,8 +24,11 @@ pub fn attachment_name(session_id: &str) -> String {
 /// 落在 20–30 MB 目标区间内。纯 Rust、零外部工具依赖，离线可用。
 pub fn compress_for_attachment(raw_pcm_le: &[u8]) -> Vec<u8> {
     raw_pcm_le
-        .chunks_exact(2)
-        .map(|c| i16::from_le_bytes([c[0], c[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .copied()
+        .map(i16::from_le_bytes)
         .step_by(2)
         .map(linear2ulaw)
         .collect()
