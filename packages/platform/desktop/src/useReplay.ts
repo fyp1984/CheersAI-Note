@@ -42,7 +42,7 @@ export function useReplay(blocks: Block[], report: (message: string) => void) {
       const audio = ctx.current ??= new AudioContext();
       const [, raw] = await Promise.all([audio.resume(), invoke<ArrayBuffer>("replay_pcm", {id})]);
       if (turn !== epoch.current) return;
-      const samples = new Int16Array(raw);
+      const samples = new Int16Array(Array.isArray(raw) ? Uint8Array.from(raw).buffer : raw);
       const buffer = audio.createBuffer(1, samples.length, 16000);
       const channel = buffer.getChannelData(0);
       for (let i = 0; i < samples.length; i++) channel[i] = samples[i] / 32768;

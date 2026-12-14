@@ -15,19 +15,15 @@ use std::{
 /// 模型来源三态（CR-004）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum ModelMode {
     /// 默认：确定性本地规则引擎（无出域）。
+    #[default]
     Rules,
     /// 可选安装的本地大模型（进程内推理）。
     Local,
     /// 在线大模型服务：必须经 OutboundGate + Vault 脱敏。
     Online,
-}
-
-impl Default for ModelMode {
-    fn default() -> Self {
-        Self::Rules
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -218,10 +214,7 @@ mod tests {
     #[test]
     fn config_store_encrypted_and_session_override() {
         let dir = tempfile::tempdir().unwrap();
-        let store = ConfigStore::new(
-            dir.path(),
-            CryptoVault::unlock(CryptoVault::generate_key()),
-        );
+        let store = ConfigStore::new(dir.path(), CryptoVault::unlock(CryptoVault::generate_key()));
         let mut global = AppConfig::default();
         global.model.mode = ModelMode::Online;
         global.model.api_key_ref = Some("keychain://llm/openai/primary".into());
@@ -235,9 +228,11 @@ mod tests {
         let raw = fs::read(store.global_path()).unwrap();
         assert_eq!(&raw[..4], b"CN01");
 
-        let mut over = AppConfig::default();
-        over.session_scoped_export = false;
-        over.active_sensitive_terms_ref = "vault://project-x".into();
+        let over = AppConfig {
+            session_scoped_export: false,
+            active_sensitive_terms_ref: "vault://project-x".into(),
+            ..Default::default()
+        };
         store.save_session("s1", &over).unwrap();
         let merged = store.load(Some("s1")).unwrap();
         assert!(!merged.session_scoped_export);

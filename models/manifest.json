@@ -113,6 +113,26 @@
       "license": "Apache-2.0",
       "status": "ready",
       "revision": "99ccb2737be22b8bb50dcfcc39ad4d567fb90cfd"
+    },
+    {
+      "id": "sensevoice-model.int8.onnx",
+      "path": "sensevoice/model.int8.onnx",
+      "url": "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/2365baeacb507f821a0c8120fcee3d484dba7a07/model.int8.onnx",
+      "sha256": "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51",
+      "size_bytes": 239233841,
+      "revision": "2365baeacb507f821a0c8120fcee3d484dba7a07",
+      "status": "ready",
+      "license": "See upstream model terms; external weights only"
+    },
+    {
+      "id": "sensevoice-tokens.txt",
+      "path": "sensevoice/tokens.txt",
+      "url": "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/2365baeacb507f821a0c8120fcee3d484dba7a07/tokens.txt",
+      "sha256": "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc",
+      "size_bytes": 315894,
+      "revision": "2365baeacb507f821a0c8120fcee3d484dba7a07",
+      "status": "ready",
+      "license": "See upstream model terms; external weights only"
     }
   ]
 }

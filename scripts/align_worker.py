@@ -1,6 +1,7 @@
 """Local WhisperX worker. Protocol uses UTF-8 metadata and little-endian mono PCM."""
 import contextlib
 import json
+import math
 import sys
 
 
@@ -55,23 +56,32 @@ def main():
                 return
             audio = np.frombuffer(pcm, dtype="<i2").astype("float32") / 32768
             text = header["text"]
-            with torch.inference_mode():
-                result = align([{"text": text, "start": 0, "end": len(audio) / 16000}],
-                               model, meta, audio, "cpu", return_char_alignments=True)
-            chars = [c for seg in result["segments"] for c in seg.get("chars", [])]
+            # Bad timestamps in one clip must not terminate the session worker.
             words = []
-            if "".join(c["char"] for c in chars) == text:
-                for token, start, end in jieba.tokenize(text):
-                    if not token.strip():
-                        continue
-                    span = chars[start:end]
-                    if any(not {"start", "end", "score"} <= c.keys() for c in span):
-                        words = []
-                        break
-                    words.append({"text": token, "start_ms": round(span[0]["start"] * 1000),
-                                  "end_ms": round(span[-1]["end"] * 1000),
-                                  "confidence": min(c["score"] for c in span)})
-            refine_pauses(words, audio)
+            try:
+                with torch.inference_mode():
+                    result = align([{"text": text, "start": 0, "end": len(audio) / 16000}],
+                                   model, meta, audio, "cpu", return_char_alignments=True)
+                chars = [c for seg in result["segments"] for c in seg.get("chars", [])
+                         if not c["char"].isspace()]
+                compact = "".join(text.split())
+                if "".join(c["char"] for c in chars) == compact:
+                    cursor = 0
+                    for token, _, _ in jieba.tokenize(text):
+                        if not token.strip():
+                            continue
+                        end = cursor + len("".join(token.split()))
+                        span = chars[cursor:end]
+                        cursor = end
+                        if not all(math.isfinite(c[k]) for c in span for k in ("start", "end", "score")):
+                            words = []
+                            break
+                        words.append({"text": token, "start_ms": round(span[0]["start"] * 1000),
+                                      "end_ms": min(len(audio) // 16, round(span[-1]["end"] * 1000)),
+                                      "confidence": min(c["score"] for c in span)})
+                refine_pauses(words, audio)
+            except (KeyError, TypeError, ValueError, IndexError, ZeroDivisionError, OverflowError):
+                words = []
             print(json.dumps(words, allow_nan=False), file=output, flush=True)
 
 

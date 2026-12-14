@@ -8,7 +8,8 @@
       "../../../../models/silero_vad.onnx": "models/silero_vad.onnx",
       "../../../../models/alignment-zh/": "models/alignment-zh/",
       "../../../../alignment-runtime/": "alignment-runtime/",
-      "../../../../scripts/align_worker.py": "scripts/align_worker.py"
+      "../../../../scripts/align_worker.py": "scripts/align_worker.py",
+      "../../../../skills/": "skills/"
     }
   }
 }

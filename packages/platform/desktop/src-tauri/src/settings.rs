@@ -16,6 +16,10 @@ use tauri::{AppHandle, Manager, State};
 use super::privacy::PrivacyState;
 
 fn root(app: &AppHandle) -> Result<PathBuf, String> {
+    #[cfg(feature = "replay-uat")]
+    if crate::replay_uat::enabled() {
+        return Ok(crate::replay_uat::root().to_owned());
+    }
     app.path()
         .app_local_data_dir()
         .map_err(|_| "无法访问应用数据目录".into())
@@ -53,11 +57,18 @@ pub fn config_save(
     session_id: Option<String>,
 ) -> Result<(), String> {
     let s = store(&app, &privacy)?;
+    let changed = s
+        .load(session_id.as_deref())
+        .is_ok_and(|prior| prior.active_sensitive_terms_ref != cfg.active_sensitive_terms_ref);
     if let Some(id) = session_id {
         s.save_session(&id, &cfg)
     } else {
         s.save_global(&cfg)
+    }?;
+    if changed {
+        rotate_redaction_policy(&root(&app)?)?;
     }
+    Ok(())
 }
 
 /// EV-9：设备对本地模型安装条件的事实判定。
@@ -101,7 +112,12 @@ pub fn sensitivity_request(
         "document" => SensitivityScope::Document,
         other => return Err(format!("未知敏感词范围：{other}")),
     };
-    SensitiveTermAnnotation { term, scope, doc_id }.vault_request()
+    SensitiveTermAnnotation {
+        term,
+        scope,
+        doc_id,
+    }
+    .vault_request()
 }
 
 /// EV-19：扫描本地 Obsidian/Markdown 目录作为提问来源（只索引，不改文件）。
@@ -151,16 +167,23 @@ pub fn question_list_add_model(
     let slot = privacy.0.lock().map_err(|_| "锁状态异常")?;
     let vault = slot.as_ref().ok_or("请先解锁本地存储")?;
     let crypto = CryptoVault::unlock(vault.clone_key());
-    let path = dir.join("sessions").join(&session_id).join("questions.cn01");
+    let path = dir
+        .join("sessions")
+        .join(&session_id)
+        .join("questions.cn01");
     fs::create_dir_all(path.parent().unwrap()).map_err(|_| "无法创建会话目录".to_string())?;
     let mut list: QuestionList = if path.exists() {
-        let raw = crypto.read(&path, format!("questions/{session_id}").as_bytes())
+        let raw = crypto
+            .read(&path, format!("questions/{session_id}").as_bytes())
             .map_err(|_| "待用清单损坏".to_string())?;
         serde_json::from_slice(&raw).unwrap_or_default()
-    } else { QuestionList::new() };
+    } else {
+        QuestionList::new()
+    };
     list.add_model(q)?;
     let bytes = serde_json::to_vec(&list).map_err(|_| "序列化失败".to_string())?;
-    crypto.save(&path, format!("questions/{session_id}").as_bytes(), &bytes)
+    crypto
+        .save(&path, format!("questions/{session_id}").as_bytes(), &bytes)
         .map_err(|_| "待用清单保存失败".to_string())
 }
 
@@ -185,16 +208,23 @@ pub fn question_list_add_manual(
     let slot = privacy.0.lock().map_err(|_| "锁状态异常")?;
     let vault = slot.as_ref().ok_or("请先解锁本地存储")?;
     let crypto = CryptoVault::unlock(vault.clone_key());
-    let path = dir.join("sessions").join(&session_id).join("questions.cn01");
+    let path = dir
+        .join("sessions")
+        .join(&session_id)
+        .join("questions.cn01");
     fs::create_dir_all(path.parent().unwrap()).map_err(|_| "无法创建会话目录".to_string())?;
     let mut list: QuestionList = if path.exists() {
-        let raw = crypto.read(&path, format!("questions/{session_id}").as_bytes())
+        let raw = crypto
+            .read(&path, format!("questions/{session_id}").as_bytes())
             .map_err(|_| "待用清单损坏".to_string())?;
         serde_json::from_slice(&raw).unwrap_or_default()
-    } else { QuestionList::new() };
+    } else {
+        QuestionList::new()
+    };
     list.add_manual(text, cat);
     let bytes = serde_json::to_vec(&list).map_err(|_| "序列化失败".to_string())?;
-    crypto.save(&path, format!("questions/{session_id}").as_bytes(), &bytes)
+    crypto
+        .save(&path, format!("questions/{session_id}").as_bytes(), &bytes)
         .map_err(|_| "待用清单保存失败".to_string())
 }
 
@@ -202,7 +232,9 @@ pub fn question_list_add_manual(
 #[tauri::command]
 pub fn theme_load(app: AppHandle) -> Result<serde_json::Value, String> {
     let path = root(&app)?.join("theme.json");
-    if !path.exists() { return Ok(serde_json::Value::Null); }
+    if !path.exists() {
+        return Ok(serde_json::Value::Null);
+    }
     let raw = fs::read_to_string(path).map_err(|_| "无法读取主题配置".to_string())?;
     serde_json::from_str(&raw).map_err(|_| "主题配置无效".to_string())
 }
@@ -224,15 +256,31 @@ pub fn obsidian_open(vault: Option<String>, file: Option<String>) -> Result<Stri
     use std::process::Command;
     let installed = {
         #[cfg(target_os = "macos")]
-        { std::path::Path::new("/Applications/Obsidian.app").exists() }
+        {
+            std::path::Path::new("/Applications/Obsidian.app").exists()
+        }
         #[cfg(target_os = "windows")]
-        { Command::new("where").arg("Obsidian.exe").output().map(|o| o.status.success()).unwrap_or(false) }
+        {
+            Command::new("where")
+                .arg("Obsidian.exe")
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        }
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        { Command::new("which").arg("obsidian").output().map(|o| o.status.success()).unwrap_or(false) }
+        {
+            Command::new("which")
+                .arg("obsidian")
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        }
     };
     if installed {
         let mut url = "obsidian://open".to_string();
-        if let Some(v) = vault { url.push_str(&format!("?vault={}", urlencode(&v))); }
+        if let Some(v) = vault {
+            url.push_str(&format!("?vault={}", urlencode(&v)));
+        }
         if let Some(f) = file {
             let sep = if url.contains('?') { "&" } else { "?" };
             url.push_str(&format!("{sep}file={}", urlencode(&f)));
@@ -246,11 +294,17 @@ pub fn obsidian_open(vault: Option<String>, file: Option<String>) -> Result<Stri
         Ok("obsidian".into())
     } else {
         #[cfg(target_os = "macos")]
-        let _ = Command::new("open").arg("https://obsidian.md/download").spawn();
+        let _ = Command::new("open")
+            .arg("https://obsidian.md/download")
+            .spawn();
         #[cfg(target_os = "windows")]
-        let _ = Command::new("cmd").args(["/C", "start", "", "https://obsidian.md/download"]).spawn();
+        let _ = Command::new("cmd")
+            .args(["/C", "start", "", "https://obsidian.md/download"])
+            .spawn();
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        let _ = Command::new("xdg-open").arg("https://obsidian.md/download").spawn();
+        let _ = Command::new("xdg-open")
+            .arg("https://obsidian.md/download")
+            .spawn();
         Ok("download".into())
     }
 }
@@ -259,7 +313,9 @@ fn urlencode(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
             _ => out.push_str(&format!("%{b:02X}")),
         }
     }
@@ -269,7 +325,8 @@ fn urlencode(s: &str) -> String {
 /// 在线模型 API Key 存系统钥匙串（D-002 keychain），只写不读回明文。
 #[tauri::command]
 pub fn model_key_set(key: String) -> Result<(), String> {
-    let entry = keyring::Entry::new("com.cheersai.note", "llm-api-key").map_err(|e| e.to_string())?;
+    let entry =
+        keyring::Entry::new("com.cheersai.note", "llm-api-key").map_err(|e| e.to_string())?;
     if key.trim().is_empty() {
         let _ = entry.delete_credential();
         return Ok(());
@@ -279,7 +336,10 @@ pub fn model_key_set(key: String) -> Result<(), String> {
 
 /// 仅供后端读取用于出域调用，不返回给前端。
 pub fn model_key_read() -> Option<String> {
-    keyring::Entry::new("com.cheersai.note", "llm-api-key").ok()?.get_password().ok()
+    keyring::Entry::new("com.cheersai.note", "llm-api-key")
+        .ok()?
+        .get_password()
+        .ok()
 }
 
 #[tauri::command]
@@ -290,13 +350,19 @@ pub fn model_key_has() -> bool {
 /// 测试在线模型连通性（Q6 反馈）：HEAD/GET 端点，报告状态。
 #[tauri::command]
 pub fn model_test(endpoint: String) -> Result<String, String> {
-    if !endpoint.starts_with("https://") && !endpoint.starts_with("http://127.0.0.1") {
+    let parsed = url::Url::parse(endpoint.trim()).map_err(|_| "在线模型端点 URL 无效")?;
+    if !cheersai_note_core::model::allowed_endpoint(&parsed) {
         return Err("端点须为 https 或 127.0.0.1".into());
     }
-    let agent = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(8)).build();
+    let agent = ureq::AgentBuilder::new()
+        .redirects(0)
+        .timeout(std::time::Duration::from_secs(8))
+        .build();
     match agent.get(&endpoint).call() {
         Ok(r) => Ok(format!("可达（HTTP {}）", r.status())),
-        Err(ureq::Error::Status(code, _)) => Ok(format!("可达（HTTP {}，鉴权/路径可能需调整）", code)),
+        Err(ureq::Error::Status(code, _)) => {
+            Ok(format!("可达（HTTP {}，鉴权/路径可能需调整）", code))
+        }
         Err(e) => Err(format!("不可达：{e}")),
     }
 }
@@ -311,14 +377,26 @@ pub fn list_fonts() -> Vec<String> {
             for line in String::from_utf8_lossy(&o.stdout).lines() {
                 for fam in line.split(',') {
                     let f = fam.trim();
-                    if !f.is_empty() { set.insert(f.to_string()); }
+                    if !f.is_empty() {
+                        set.insert(f.to_string());
+                    }
                 }
             }
         }
     }
     if set.is_empty() {
         // 回退：常见中英文字体
-        for f in ["PingFang SC","Songti SC","Heiti SC","STKaiti","SF Pro","Helvetica Neue","Arial","Georgia","Times New Roman"] {
+        for f in [
+            "PingFang SC",
+            "Songti SC",
+            "Heiti SC",
+            "STKaiti",
+            "SF Pro",
+            "Helvetica Neue",
+            "Arial",
+            "Georgia",
+            "Times New Roman",
+        ] {
             set.insert(f.into());
         }
     }
@@ -327,13 +405,107 @@ pub fn list_fonts() -> Vec<String> {
 
 /// 把选中文字加入 Vault 敏感词库（反馈：预览选区浮窗「加入敏感词库」）。
 #[tauri::command]
-pub fn vault_add_sensitive_term(app: AppHandle, term: String, category: String) -> Result<(), String> {
-    let port: u16 = fs::read_to_string(root(&app)?.join("vault-port")).ok()
-        .and_then(|s| s.trim().parse().ok())
-        .ok_or("未配置 CheersAI Vault 服务")?;
-    let url = format!("http://127.0.0.1:{port}/api/v1/sensitive-terms");
+pub fn vault_add_sensitive_term(
+    app: AppHandle,
+    term: String,
+    category: String,
+) -> Result<(), String> {
+    add_term_at(&root(&app)?, term, category)
+}
+
+fn add_term_at(dir: &std::path::Path, term: String, category: String) -> Result<(), String> {
+    let provider = super::privacy::provider_at(dir)?;
+    let url = format!("{}/api/v1/sensitive-terms", provider.cache_scope());
     let body = serde_json::json!({ "term": term, "category": if category.is_empty() { "note-global" } else { &category }, "description": "由 CheersAI Note 选区添加" });
-    let agent = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(8)).build();
-    agent.post(&url).send_json(body).map_err(|e| format!("写入 Vault 失败：{e}"))?;
-    Ok(())
+    let agent = ureq::AgentBuilder::new()
+        .try_proxy_from_env(false)
+        .redirects(0)
+        .timeout(std::time::Duration::from_secs(8))
+        .build();
+    let response = agent
+        .post(&url)
+        .send_json(body)
+        .map_err(|e| format!("写入 Vault 失败：{e}"))?;
+    if !(200..300).contains(&response.status()) {
+        return Err("Vault 拒绝写入敏感词".into());
+    }
+    rotate_redaction_policy(dir)
+}
+
+pub(crate) fn rotate_redaction_policy(dir: &std::path::Path) -> Result<(), String> {
+    use std::io::Write;
+    let replace = || -> std::io::Result<()> {
+        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+        write!(tmp, "{}", uuid::Uuid::new_v4())?;
+        tmp.as_file().sync_all()?;
+        tmp.persist(dir.join("redaction-policy-id"))?;
+        Ok(())
+    };
+    replace().map_err(|_| "变更已保存，但无法更新脱敏策略版本".to_owned())
+}
+
+#[test]
+fn redaction_policy_replaces_uuid() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("redaction-policy-id");
+    let rotate = || {
+        rotate_redaction_policy(dir.path()).unwrap();
+        let id = fs::read_to_string(&path).unwrap();
+        let uuid = uuid::Uuid::parse_str(&id).unwrap();
+        assert_eq!(uuid.get_version_num(), 4);
+        uuid
+    };
+    assert_ne!(rotate(), rotate());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn sensitive_term_rotates_policy_only_on_success() {
+    use std::io::{Read, Write};
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    fs::write(
+        dir.join("vault-port"),
+        server.local_addr().unwrap().to_string(),
+    )
+    .unwrap();
+    let worker = std::thread::spawn(move || {
+        for code in ["403 Forbidden", "201 Created"] {
+            let (mut stream, _) = server.accept().unwrap();
+            use std::io::{BufRead, BufReader};
+            let mut reader = BufReader::new(&stream);
+            let mut headers = String::new();
+            while !headers.ends_with("\r\n\r\n") {
+                assert!(reader.read_line(&mut headers).unwrap() > 0);
+            }
+            assert!(headers.starts_with("POST /api/v1/sensitive-terms "));
+            let size: usize = headers
+                .to_ascii_lowercase()
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length:"))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            let mut body = vec![0; size];
+            reader.read_exact(&mut body).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&body).unwrap()["term"],
+                "fixture"
+            );
+            write!(
+                stream,
+                "HTTP/1.1 {code}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+        }
+    });
+    let add = || add_term_at(dir, "fixture".into(), String::new());
+    let path = dir.join("redaction-policy-id");
+    assert!(add().is_err());
+    assert!(!path.exists());
+    add().unwrap();
+    worker.join().unwrap();
+    uuid::Uuid::parse_str(&fs::read_to_string(path).unwrap()).unwrap();
 }

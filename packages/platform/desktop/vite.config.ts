@@ -13,6 +13,7 @@ export default defineConfig({
   },
   clearScreen: false,
   server: {
+    host: true,
     port: 5199,
     strictPort: false,
   },

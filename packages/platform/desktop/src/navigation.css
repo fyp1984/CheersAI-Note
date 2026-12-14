@@ -1,0 +1,98 @@
+.sidebar:has(.filetree) { min-width: 200px; }
+.filetree .filetree-actions,
+.filetree .filetree-bottom {
+  flex: none;
+  gap: 2px;
+  padding: 6px;
+}
+.filetree .filetree-actions .ft-icon,
+.filetree .filetree-bottom .ft-icon {
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  color: var(--text);
+}
+.filetree .ft-icon svg,
+.filetree .tree-icon svg,
+.filetree .note-search-wrap svg {
+  display: block;
+  width: 16px;
+  height: 16px;
+  stroke-width: 1.75;
+  pointer-events: none;
+}
+.filetree .ft-icon:hover { color: var(--accent); background: var(--bg); }
+.filetree .ft-icon:active { background: var(--accent-soft); }
+.filetree .filetree-bottom .ft-sort {
+  height: 28px;
+  margin-left: 4px;
+  font: 12px/16px var(--font-ui);
+  text-overflow: ellipsis;
+}
+.filetree .note-search-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 8px 2px;
+  padding: 0 3px 0 8px;
+  min-height: 32px;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+}
+.filetree .note-search-wrap input.note-search {
+  flex: 1;
+  width: 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+  outline: none;
+  font: 13px/20px var(--font-ui);
+}
+.note-search-wrap input::placeholder { color: var(--muted); opacity: 1; }
+.note-search-wrap input::-webkit-search-cancel-button { display: none; }
+.note-search-wrap button {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  color: inherit;
+  background: transparent;
+}
+.filetree .note-search-wrap:focus-within,
+.filetree .ft-sort:focus-visible,
+.filetree .tree-row:focus-visible,
+.sidebar .sidebar-resizer:focus-visible,
+.editor-layout .editor-divider:focus-visible,
+.audio-edge .audio-grip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.filetree .filetree-body { min-height: 0; padding: 4px; }
+.filetree .tree-row { min-height: 32px; gap: 8px; line-height: 20px; }
+.filetree .tree-icon { display: grid; place-items: center; width: 16px; }
+.filetree .tree-row.active { background: var(--accent); color: #fff; }
+[data-theme="dark"] .filetree .tree-row.active { color: #0b1220; }
+.filetree .tree-row.active:focus-visible { outline-color: currentColor; outline-offset: -3px; }
+.filetree .empty { color: var(--muted); overflow-wrap: anywhere; }
+.filetree .context-menu { max-height: calc(100vh - 8px); overflow: auto; }
+.filetree .context-menu button { flex: none; }
+.editor-layout .editor-divider { flex-basis: 8px; touch-action: none; }
+.editor-layout .editor-divider::after { left: 3px; }
+.editor-layout .editor-divider:focus-visible::after { background: var(--accent); }
+#root .audio-edge, #root .audio-edge button { height: 24px; }
+.audio-edge button svg { display: block; margin: auto; }
+.sidebar .sidebar-resizer { right: 0; width: 7px; }
+
+.note-tabs { flex:none; max-height:112px; overflow:auto; border-bottom:1px solid var(--border); padding:4px 8px; }
+.note-tabs > div { display:flex; min-width:0; }
+.note-tabs button { border:none; background:transparent; font-size:12px; min-height:28px; padding:4px 7px; }
+.note-tabs button:first-child { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-align:start; }
+.note-tabs button[aria-current], .note-tabs button:hover { color:var(--accent); background:var(--accent-soft); }
+.tree-properties dl { display:grid; grid-template-columns:auto minmax(0,1fr); gap:12px 20px; }
+.tree-properties dt { color:var(--muted); }
+.tree-properties dd { margin:0; overflow-wrap:anywhere; user-select:text; }

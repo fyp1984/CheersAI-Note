@@ -99,7 +99,10 @@ impl ComponentResolver {
         if fallback.exists() {
             return Ok(fallback);
         }
-        Err(format!("组件 {} 未安装；请在设置页指定本地资源或下载安装", id.label()))
+        Err(format!(
+            "组件 {} 未安装；请在设置页指定本地资源或下载安装",
+            id.label()
+        ))
     }
 
     pub fn state(&self, id: ComponentId) -> ComponentState {
@@ -139,7 +142,9 @@ pub fn verify_sha256(path: &Path, expected: &str) -> Result<(), String> {
     let mut hasher = sha2::Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     loop {
-        let n = file.read(&mut buf).map_err(|_| "读取文件失败".to_string())?;
+        let n = file
+            .read(&mut buf)
+            .map_err(|_| "读取文件失败".to_string())?;
         if n == 0 {
             break;
         }
@@ -182,7 +187,10 @@ mod tests {
         assert!(r.resolve(ComponentId::AlignPack).is_ok());
         // 装了 components → 优先
         fs::create_dir_all(comp.join("asr-pack")).unwrap();
-        assert!(r.resolve(ComponentId::AsrPack).unwrap().ends_with("asr-pack"));
+        assert!(r
+            .resolve(ComponentId::AsrPack)
+            .unwrap()
+            .ends_with("asr-pack"));
     }
 
     #[test]

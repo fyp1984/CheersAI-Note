@@ -82,7 +82,7 @@ fn exercise(provider: RedactionProvider, expected: Option<&str>) {
     }
     assert_eq!(
         body,
-        json!({"model":"test","redacted":true,"messages":[{"role":"user","content":content}]})
+        json!({"model":"test","messages":[{"role":"user","content":content}]})
     );
     let mut log = Vec::new();
     gate.export_audit(&mut log).unwrap();
@@ -171,4 +171,194 @@ fn capture_actual_vault() {
         .parse()
         .unwrap();
     exercise(RedactionProvider::loopback(port), None);
+}
+
+#[test]
+#[ignore = "requires a disposable Vault service"]
+fn vault_to_question_contract() {
+    use cheersai_note_core::{
+        live_doc::TranscribedBlock,
+        question::validated_questions,
+        types::{AlignmentLevel, SourceLabel, TimeAnchor},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let crypto = CryptoVault::unlock(CryptoVault::generate_key());
+    let port = std::env::var("NOTE_TEST_VAULT_PORT")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let vault = RedactionProvider::loopback(port);
+    let gate = OutboundGate {
+        provider: Some(&vault),
+        crypto: &crypto,
+        directory: dir.path(),
+    };
+    let model = listener();
+    let endpoint = url(&model);
+    let server = thread::spawn(move || {
+        let (mut s, _) = model.accept().unwrap();
+        let wire: Value = serde_json::from_slice(&request(&mut s)).unwrap();
+        let content = wire["messages"][0]["content"].as_str().unwrap();
+        assert!(!content.contains("fixture@example.com"));
+        assert!(content.contains("周五交付压测报告"));
+        assert_eq!(wire.as_object().unwrap().len(), 2);
+        let questions = json!([
+            {"quote":"周五交付压测报告","question":"谁负责确认压测报告的验收标准？"},
+            {"quote":"周五交付压测报告","question":"谁负责确认压测报告的验收标准？"},
+            {"quote":"完全没有提到的预算","question":"谁负责确认预算的验收标准？"}
+        ]);
+        reply(
+            &mut s,
+            json!({"choices":[{"message":{"content":questions.to_string()}}]}),
+        );
+    });
+    let raw = "周五交付压测报告，联络邮箱 fixture@example.com。";
+    let output = gate
+        .send(Caller::Copilot, raw, "local-fixture", &endpoint, None)
+        .unwrap();
+    server.join().unwrap();
+    let block = TranscribedBlock {
+        speaker: SourceLabel::Them,
+        anchor: TimeAnchor::new(100, 1200),
+        text: raw.into(),
+        finalized: true,
+        pcm: Vec::new(),
+        confidence: None,
+        alignment_level: AlignmentLevel::Segment,
+    };
+    let accepted = validated_questions(&output, &[block]).unwrap();
+    assert_eq!(accepted.lines().count(), 1);
+    assert!(accepted.contains("「周五交付压测报告」"));
+}
+
+#[cfg(feature = "speech")]
+#[test]
+#[ignore = "offline ASR, disposable Vault, loopback model and generated test audio"]
+fn utterance_to_redacted_question() {
+    use cheersai_note_core::{asr::SpeechLane, question::validated_questions, types::SourceLabel};
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let wave =
+        sherpa_onnx::Wave::read(root.join("tests/qa_voice/a.wav").to_str().unwrap()).unwrap();
+    let mut asr = SpeechLane::open(&root.join("models"), SourceLabel::Them, 16000).unwrap();
+    assert!(asr.has_sentence_model());
+    let mut blocks = Vec::new();
+    for chunk in wave.samples().chunks(320) {
+        asr.feed(chunk, 1370, &mut |b| blocks.push(b));
+    }
+    asr.finish(1370, &mut |b| blocks.push(b));
+    blocks.retain(|b| b.finalized);
+    assert_eq!(blocks.len(), 1);
+    let b = &blocks[0];
+    assert!(b.text.contains("讨论项目进度"));
+    assert!(b.anchor.start_ms >= 1370);
+    let start = (b.anchor.start_ms - 1370) as usize * 16;
+    assert!(
+        (start..start + 16).any(|i| wave.samples().get(i..i + b.pcm.len()).is_some_and(|x| x
+            .iter()
+            .zip(&b.pcm)
+            .all(|(f, n)| (f * 32768.).round() as i16 == *n)))
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let crypto = CryptoVault::unlock(CryptoVault::generate_key());
+    let provider = RedactionProvider::loopback(
+        std::env::var("NOTE_TEST_VAULT_PORT")
+            .unwrap()
+            .parse()
+            .unwrap(),
+    );
+    let gate = OutboundGate {
+        provider: Some(&provider),
+        crypto: &crypto,
+        directory: dir.path(),
+    };
+    let model = listener();
+    let endpoint = url(&model);
+    let server = thread::spawn(move || {
+        let (mut stream, _) = model.accept().unwrap();
+        let body: Value = serde_json::from_slice(&request(&mut stream)).unwrap();
+        assert!(!body.to_string().contains("fixture@example.com"));
+        assert!(body["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("讨论项目进度"));
+        reply(
+            &mut stream,
+            json!({"choices":[{"message":{"content":r#"[{"quote":"讨论项目进度","question":"项目进度以哪些验收指标为准？"}]"#}}]}),
+        );
+    });
+    let text = format!("{}，联络邮箱 fixture@example.com。", b.text);
+    let result = gate
+        .send(Caller::Copilot, &text, "fixture", &endpoint, None)
+        .unwrap();
+    server.join().unwrap();
+    let list = validated_questions(&result, &blocks).unwrap();
+    assert!(list.contains("「讨论项目进度」"));
+    println!("{} -> {} @ {}ms", b.text, list, b.anchor.start_ms);
+}
+
+#[test]
+fn authenticated_marker_reused_only_for_matching_request_and_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let crypto = CryptoVault::unlock(CryptoVault::generate_key());
+    let vault = listener();
+    let provider = RedactionProvider::loopback(vault.local_addr().unwrap().port());
+    let worker = thread::spawn(move || {
+        for data in [
+            json!({"protocol":"cheersai-vault-note-v1"}),
+            json!({"protocol":"cheersai-vault-note-v1","redacted":true,"text":"联系 [邮箱]","mapping":[{"original":"fixture@example.com","masked":"[邮箱]","rule_id":"email"}]}),
+        ] {
+            let (mut stream, _) = vault.accept().unwrap();
+            request(&mut stream);
+            reply(&mut stream, data);
+        }
+    });
+    let gate = OutboundGate {
+        provider: Some(&provider),
+        crypto: &crypto,
+        directory: dir.path(),
+    };
+    let raw = "联系 fixture@example.com";
+    for n in 1..=2 {
+        let model = listener();
+        let endpoint = url(&model);
+        let capture = capture_model(model);
+        gate.send(Caller::Summary, raw, "test", &endpoint, None)
+            .unwrap();
+        let wire = capture.join().unwrap();
+        println!("dispatch {n}: {wire}");
+        assert_eq!(wire["messages"][0]["content"], "联系 [邮箱]");
+    }
+    worker.join().unwrap();
+    let mut log = Vec::new();
+    gate.export_audit(&mut log).unwrap();
+    let audit = String::from_utf8(log).unwrap();
+    println!("{audit}");
+    assert_eq!(audit.matches(r#""cache_hit":true"#).count(), 1);
+    let path = std::fs::read_dir(dir.path().join("redacted"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let bytes = std::fs::read(&path).unwrap();
+    assert!(bytes.starts_with(b"CN01"));
+    assert!(!String::from_utf8_lossy(&bytes).contains("fixture"));
+    let model = listener();
+    model.set_nonblocking(true).unwrap();
+    let blocked = |input: &str| {
+        assert!(gate
+            .send(Caller::Summary, input, "test", &url(&model), None)
+            .is_err());
+        assert_eq!(
+            model.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    };
+    blocked("联系 fixture@example.com，附新资料");
+    std::fs::write(&path, b"redacted=true").unwrap();
+    blocked(raw);
+    std::fs::write(&path, bytes).unwrap();
+    std::fs::write(dir.path().join("redaction-policy-id"), "updated").unwrap();
+    blocked(raw);
+    println!("Vault offline: changed input, forged marker and changed policy each blocked before dispatch");
 }

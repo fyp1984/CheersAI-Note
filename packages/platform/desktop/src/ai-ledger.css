@@ -1,0 +1,44 @@
+.ai-ledger-trigger, .ai-ledger button {
+  display:inline-flex; align-items:center; gap:6px; min-height:32px; white-space:nowrap;
+}
+dialog.ai-ledger {
+  margin:auto; padding:0; width:min(760px,94vw); height:min(720px,88vh);
+  background:var(--raised); color:var(--text); border:1px solid var(--border);
+  border-radius:16px; overflow:auto; font-size:14px; font-variant-numeric:tabular-nums;
+}
+.ai-ledger[open] {display:flex; flex-direction:column}
+.ai-ledger::backdrop {background:rgb(10 18 32 / 42%)}
+.ai-ledger :is(.al-head,.al-controls,.al-stats) {
+  display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:16px 20px 0;
+}
+.ai-ledger h2 {margin:0 auto 0 0; font-size:18px}
+.ai-ledger :is(input,select) {
+  background:var(--surface); color:inherit; border:1px solid var(--border); border-radius:8px;
+  padding:7px 9px; font:inherit; min-width:0; max-width:100%;
+}
+.ai-ledger input {flex:1 1 210px}
+.ai-ledger .al-stats {
+  padding-bottom:14px; column-gap:20px; color:var(--muted); font-size:13px;
+}
+.ai-ledger b {color:var(--text)}
+.ai-ledger .al-list {
+  flex:1; min-height:100px; overflow:auto; overscroll-behavior:contain; border-top:1px solid var(--border);
+}
+.ai-ledger details {border-bottom:1px solid var(--border); overflow-wrap:anywhere}
+.ai-ledger summary {cursor:pointer; padding:14px 20px}
+.ai-ledger summary:hover, .ai-ledger details[open] {background:var(--surface)}
+.ai-ledger summary:focus-visible {outline:2px solid var(--accent); outline-offset:-2px}
+.ai-ledger summary span {font-weight:600}
+.ai-ledger summary::marker, .ai-ledger strong {color:var(--accent)}
+.ai-ledger small {display:block; margin:6px 0 0 16px; color:var(--muted); font-size:12px}
+.ai-ledger dl {
+  display:grid; grid-template-columns:minmax(0,max-content) minmax(0,1fr);
+  margin:0; padding:0 20px 16px 36px; gap:6px 18px; font-size:13px;
+}
+.ai-ledger dt,.ai-ledger p {color:var(--muted)}
+.ai-ledger dd {margin:0; user-select:text}
+.ai-ledger p {text-align:center; padding:12px}
+.statusbar .ai-ledger-trigger {font-size:12px;min-height:24px;padding:0 5px;color:var(--muted)}
+.statusbar .ai-ledger-trigger:hover {color:var(--accent)}
+.ai-ledger :is(summary,dd) {overflow-wrap:anywhere}
+.settings-group.skills-layout {min-height:280px;flex:none}

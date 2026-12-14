@@ -10,8 +10,8 @@ use tauri::{AppHandle, Manager};
 #[serde(rename_all = "snake_case")]
 pub enum LoginMethod {
     Wechat,
-    Github,   // 预留
-    Phone,    // 预留
+    Github, // 预留
+    Phone,  // 预留
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,19 +34,28 @@ pub struct LoginState {
 
 impl Default for LoginState {
     fn default() -> Self {
-        Self { kind: LoginStateKind::Anonymous, method: None, qr_content: None, session_ref: None }
+        Self {
+            kind: LoginStateKind::Anonymous,
+            method: None,
+            qr_content: None,
+            session_ref: None,
+        }
     }
 }
 
 pub struct LoginStateResource(pub Mutex<LoginState>);
 
 fn root(app: &AppHandle) -> Result<PathBuf, String> {
-    app.path().app_local_data_dir().map_err(|_| "无法访问应用数据目录".into())
+    app.path()
+        .app_local_data_dir()
+        .map_err(|_| "无法访问应用数据目录".into())
 }
 
 fn server_url(app: &AppHandle) -> Result<String, String> {
     let path = root(app)?.join("server-url");
-    fs::read_to_string(path).map(|s| s.trim().to_string()).map_err(|_| "服务端地址未配置".into())
+    fs::read_to_string(path)
+        .map(|s| s.trim().to_string())
+        .map_err(|_| "服务端地址未配置".into())
 }
 
 #[tauri::command]
@@ -73,18 +82,30 @@ pub fn login_state(rs: tauri::State<'_, LoginStateResource>) -> LoginState {
 
 /// 第一步：向配置的服务端请求微信二维码（服务端持有 AppID/Secret）。
 #[tauri::command]
-pub async fn login_wechat_qr(app: AppHandle, rs: tauri::State<'_, LoginStateResource>) -> Result<String, String> {
+pub async fn login_wechat_qr(
+    app: AppHandle,
+    rs: tauri::State<'_, LoginStateResource>,
+) -> Result<String, String> {
     let base = server_url(&app)?;
     let endpoint = format!("{}/api/v1/auth/wechat/qr", base.trim_end_matches('/'));
-    let agent = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(10)).build();
+    let agent = ureq::AgentBuilder::new()
+        .timeout(std::time::Duration::from_secs(10))
+        .build();
     let reply: serde_json::Value = tauri::async_runtime::spawn_blocking(move || {
-        agent.get(&endpoint).call()
+        agent
+            .get(&endpoint)
+            .call()
             .map_err(|e| e.to_string())?
             .into_json::<serde_json::Value>()
             .map_err(|e| e.to_string())
-    }).await.map_err(|_| "请求超时".to_string())??;
-    let qr = reply.get("qr_content").and_then(|v| v.as_str())
-        .ok_or("服务端未返回二维码内容")?.to_string();
+    })
+    .await
+    .map_err(|_| "请求超时".to_string())??;
+    let qr = reply
+        .get("qr_content")
+        .and_then(|v| v.as_str())
+        .ok_or("服务端未返回二维码内容")?
+        .to_string();
     if let Ok(mut s) = rs.0.lock() {
         s.kind = LoginStateKind::QrPending;
         s.method = Some(LoginMethod::Wechat);
@@ -96,17 +117,29 @@ pub async fn login_wechat_qr(app: AppHandle, rs: tauri::State<'_, LoginStateReso
 
 /// 第二步：轮询服务端状态（扫码中/已确认），确认后只存 session 引用。
 #[tauri::command]
-pub async fn login_wechat_poll(app: AppHandle, rs: tauri::State<'_, LoginStateResource>) -> Result<LoginState, String> {
+pub async fn login_wechat_poll(
+    app: AppHandle,
+    rs: tauri::State<'_, LoginStateResource>,
+) -> Result<LoginState, String> {
     let base = server_url(&app)?;
     let endpoint = format!("{}/api/v1/auth/wechat/poll", base.trim_end_matches('/'));
-    let agent = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(10)).build();
+    let agent = ureq::AgentBuilder::new()
+        .timeout(std::time::Duration::from_secs(10))
+        .build();
     let reply: serde_json::Value = tauri::async_runtime::spawn_blocking(move || {
-        agent.get(&endpoint).call()
+        agent
+            .get(&endpoint)
+            .call()
             .map_err(|e| e.to_string())?
             .into_json::<serde_json::Value>()
             .map_err(|e| e.to_string())
-    }).await.map_err(|_| "请求超时".to_string())??;
-    let status = reply.get("status").and_then(|v| v.as_str()).unwrap_or("pending");
+    })
+    .await
+    .map_err(|_| "请求超时".to_string())??;
+    let status = reply
+        .get("status")
+        .and_then(|v| v.as_str())
+        .unwrap_or("pending");
     if status == "confirmed" {
         if let Ok(mut s) = rs.0.lock() {
             s.kind = LoginStateKind::Authenticated;
@@ -119,6 +152,8 @@ pub async fn login_wechat_poll(app: AppHandle, rs: tauri::State<'_, LoginStateRe
 
 #[tauri::command]
 pub fn login_logout(rs: tauri::State<'_, LoginStateResource>) -> LoginState {
-    if let Ok(mut s) = rs.0.lock() { *s = LoginState::default(); }
+    if let Ok(mut s) = rs.0.lock() {
+        *s = LoginState::default();
+    }
     LoginState::default()
 }

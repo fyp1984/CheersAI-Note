@@ -1,0 +1,27 @@
+# Skill package: Checklist notes (neutral name)
+#
+# This skill defines the content and structure of output from kernels 2 and 3.
+# It organizes live conversations by knowledge area into notes and follow-up questions.
+# Use the neutral name until co-branding is authorized. Once authorized, the release
+# configuration supplies the public co-branding text.
+# Skills cannot request outbound access. Kernel 0 handles all outbound traffic.
+id: yitang-checklist-notes
+name: Checklist notes
+version: 1.1.0
+locale: zh-CN
+triggers:
+  - always
+  - on_manual
+format: checklist
+depends_on:
+  - kernel_2
+  - kernel_3
+requires_outbound: false   # Always false. Kernel 0 controls outbound access.
+prompts:
+  summary: prompts/summary.md
+  question: prompts/question.md
+tools: []
+
+# Reading view always uses local rules. Summarization runs separately.
+reading_rules: rules.json
+preserve_verbatim: true

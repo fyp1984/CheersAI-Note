@@ -6,7 +6,7 @@
 # 出域：Skill 一律不得声明出域权限，任何出域仍走内核零。
 id: yitang-checklist-notes
 name: 清单体笔记
-version: 1.0.0
+version: 1.1.0
 locale: zh-CN
 triggers:
   - always
@@ -20,3 +20,7 @@ prompts:
   summary: prompts/summary.md
   question: prompts/question.md
 tools: []
+
+# 阅读视图固定使用本地规则，摘要另行触发。
+reading_rules: rules.json
+preserve_verbatim: true

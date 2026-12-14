@@ -5,8 +5,8 @@
 
 use crate::{
     knowledge::KnowledgeIndex,
-    types::{AlignmentLevel, SourceLabel, TimeAnchor},
     live_doc::TranscribedBlock,
+    types::{AlignmentLevel, SourceLabel, TimeAnchor},
 };
 use serde::{Deserialize, Serialize};
 use std::{fs, path::Path};
@@ -56,7 +56,11 @@ pub fn index_local_markdown(dir: &Path, max_files: usize) -> Result<KnowledgeInd
             .unwrap_or("doc")
             .to_string();
         // 按空行分段，每段作为一个 block；doc_id 编码进 text 前缀，便于回指。
-        for (ci, para) in text.split("\n\n").filter(|s| !s.trim().is_empty()).enumerate() {
+        for (ci, para) in text
+            .split("\n\n")
+            .filter(|s| !s.trim().is_empty())
+            .enumerate()
+        {
             let start = (fi as u64) * 1_000_000 + (ci as u64) * 1000;
             blocks.push(TranscribedBlock {
                 speaker: SourceLabel::Them,
@@ -88,7 +92,11 @@ mod tests {
     #[test]
     fn indexes_markdown_and_keeps_doc_ref() {
         let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("a.md"), "决定把对齐器压测提前\n\n行动项：张三跟进").unwrap();
+        fs::write(
+            dir.path().join("a.md"),
+            "决定把对齐器压测提前\n\n行动项：张三跟进",
+        )
+        .unwrap();
         let index = index_local_markdown(dir.path(), 10).unwrap();
         let hits = index.search("对齐器", 3);
         assert!(!hits.is_empty());

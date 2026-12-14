@@ -12,10 +12,20 @@ pub struct NoteMeta {
 pub fn safe_name(title: &str) -> String {
     let cleaned: String = title
         .chars()
-        .map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' { c } else { '-' })
+        .map(|c| {
+            if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
         .collect();
     let cleaned = cleaned.trim().replace(' ', "-");
-    if cleaned.is_empty() { "note".into() } else { cleaned }
+    if cleaned.is_empty() {
+        "note".into()
+    } else {
+        cleaned
+    }
 }
 
 pub fn today() -> String {

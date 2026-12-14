@@ -1,14 +1,34 @@
+import {AiLedger} from "./AiLedger";
+import {AgentSkills} from "./AgentSkills";
+import {PolicyPreview} from "./PolicyPreview";
+import {applyQuestion,type QuestionAction} from "./questionActions";
+import {useUpdates, UpdatePanel, type Updates} from "./UpdatePanel";
+import {LibrarySettings, SourcePicker, useSources, type Hit} from "./QuestionSources";
+
+import {NumberField,Notice} from "./FormField";
+import {ModelPanel} from "./ModelPanel";
+import {message} from "./messages";
+import {CommandPalette} from "./CommandPalette";
+import {FilePlus2,FolderOpen,Save,NotebookPen,MessagesSquare,ListChecks,AlignLeft,PanelRight,PanelLeft,Copy,X,Command,Mic,Pause,Play,Square,Scissors,Users,Download,LockKeyhole,AudioLines,ShieldCheck} from "lucide-react";
+import {ToolStrip,Tool,settingIcons} from "./DesktopTools";
+import {useDialogFocus} from "./useDialogFocus";
+import config from "../src-tauri/tauri.conf.json";
+import { RecordingSecurity, useRecordingSecurity, type SecurityProps } from "./RecordingSecurity";
+import {AudioPane} from "./AudioPane";
+import {Copilot, sections, questionText} from "./Reading";
 // CheersAI Note 主界面（PRD v0.5 / DESIGN.md）。
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open as tauriOpen, save as tauriSave } from "@tauri-apps/plugin-dialog";
 import Editor, { MEETING_TEMPLATE, type ViewMode } from "./Editor";
 import { applyTheme, loadTheme, saveTheme, type ThemeConfig } from "./theme";
-import { PRIVACY_SUMMARY, PRIVACY_FULL } from "./privacy-policy";
+import { PRIVACY_SUMMARY, PRIVACY_FULL, PRIVACY_SUMMARY_EN, PRIVACY_FULL_EN } from "./privacy-policy";
 import { marked } from "marked";
 import logoUrl from "./assets/cheersai-logo.png";
 import { useRecording } from "./useRecording";
-import { useAudioPlayback } from "./useAudioPlayback";
+import { useTimeline, unlock } from "./useTimeline";
+import { Regions, names, namesEn, type Source, type Timeline } from "./Timeline";
+import type { Block } from "./useReplay";
 import FileTree, { type TreeNode } from "./FileTree";
 import { I18nContext, makeI18n, useI18n, LOCALES, type Locale } from "./i18n";
 
@@ -28,9 +48,10 @@ async function saveDialog(opts?: Record<string, unknown>): Promise<string | null
 }
 
 function writeSection(content: string, heading: string, body: string): string {
-  const h = `## ${heading}`;
-  if (!content.includes(h)) return `${content}\n${h}\n\n${body}\n`;
-  return content.replace(new RegExp(`(${h})[\\s\\S]*?(?=\\n## |$)`), `$1\n\n${body}\n`);
+  const section=sections(content).find(s=>s.name===heading);
+  if(!section)return content+"\n## "+heading+"\n\n"+body+"\n";
+  const value=heading==="原文转写"?body:"\n\n"+body+"\n";
+  return content.slice(0,section.from)+value+content.slice(section.to);
 }
 
 // 应用内输入弹窗（替代 window.prompt，Tauri 下后者返回 null）
@@ -72,14 +93,22 @@ function About() {
 }
 
 export default function App() {
+  useDialogFocus();
+  const updates=useUpdates();
+  const [viewport,setViewport]=useState(window.innerWidth);
+  useEffect(()=>{
+    const update=()=>setViewport(window.innerWidth);
+    window.addEventListener("resize",update);
+    return ()=>window.removeEventListener("resize",update);
+  },[]);
   const [tree, setTree] = useState<TreeNode[]>([]);
   const [activeRel, setActiveRel] = useState<string | null>(null);
   const [content, setContent] = useState<string>(MEETING_TEMPLATE);
   const [dirty, setDirty] = useState(false);
   const [theme, setTheme] = useState<Theme | null>(null);
-  const [viewMode, setViewMode] = useState<ViewMode>("split");
+  const [viewMode, setViewMode] = useState<ViewMode>("notes");
   const [showSettings, setShowSettings] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<string>("appearance");
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("appearance");
   const [locale, setLocale] = useState<Locale>("zh-CN");
   const [showPalette, setShowPalette] = useState(false);
   const [toast, setToast] = useState("");
@@ -92,23 +121,50 @@ export default function App() {
   const [askNew, setAskNew] = useState(false);
   const [busy, setBusy] = useState("");
   const [splash, setSplash] = useState(true);
+  const [copilot,setCopilot]=useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [sidebarWidth, setSidebarWidth] = useState(240);
   const [absPath, setAbsPath] = useState("");
   const [sel, setSel] = useState<{ x: number; y: number; text: string } | null>(null);
+  const docRef=useRef(activeRel); docRef.current=activeRel;
   const contentRef = useRef(content); contentRef.current = content;
 
-  const playback = useAudioPlayback();
-  const recording = useRecording((text) => { setContent((prev) => writeSection(prev, "原文转写", text)); setDirty(true); });
+  const security=useRecordingSecurity();
+  const [confirmExport,setConfirmExport]=useState(false);
+  const [exporting,setExporting]=useState(false);
+  const timeline = useTimeline(security.locked ? null : activeRel);
+  const { playback } = timeline;
+  const [savingAudio,setSavingAudio] = useState(false);
+  const [pending,setPending] = useState<Block[]|null>(null);
+  const [saveError,setSaveError] = useState("");
+  const recordingLock = useRef(false);
+  const [mandarin,setMandarin]=useState(false);
+  const [inputSource,setInputSource]=useState<Source>("mix");
+  const recording = useRecording((text) => { contentRef.current = writeSection(contentRef.current, "原文转写", text); setContent(contentRef.current); setDirty(true); });
 
-  useEffect(() => { void loadTheme().then((t) => { const ext = { ...(t as Theme), ...DEFAULT_EXTRA }; setTheme(ext); applyTheme(ext); }); void refresh(); void invoke<string | null>("locale_get").then((v) => { if (v === "en" || v === "zh-CN") setLocale(v); }).catch(() => undefined); }, []);
+  useEffect(() => { void loadTheme().then((t) => { const ext = { ...DEFAULT_EXTRA, ...(t as Theme) }; setTheme(ext); applyTheme(ext); }); void refresh(); void invoke<string | null>("locale_get").then((v) => { if (v === "en" || v === "zh-CN") setLocale(v); }).catch(() => undefined); }, []);
+  useEffect(()=>{document.documentElement.lang=locale;},[locale]);
+  useEffect(()=>{
+    if(theme?.mode!=="system")return;
+    const query=window.matchMedia("(prefers-color-scheme: dark)");
+    const sync=()=>applyTheme(theme);
+    query.addEventListener("change",sync);
+    return ()=>query.removeEventListener("change",sync);
+  },[theme]);
+  const sourceNames=locale==="en"?namesEn:names;
   const i18n = makeI18n(locale);
   const T = (zh: string) => i18n.tr(zh);
   function changeLocale(l: Locale) { setLocale(l); void invoke("locale_set", { locale: l }).catch(() => undefined); }
   // 启动页：展示 slogan 约 1.4s 后进入主界面（有真实加载时稍长，避免闪烁）。
   useEffect(() => { const t = setTimeout(() => setSplash(false), 1400); return () => clearTimeout(t); }, []);
   const refresh = useCallback(async () => { try { setTree(await invoke<TreeNode[]>("note_tree")); } catch { /* preview */ } }, []);
-  const flash = useCallback((m: string) => { setToast(m); window.setTimeout(() => setToast(""), 2800); }, []);
+  const toastTimer=useRef<number>();
+  const flash = useCallback((m: string) => {
+    clearTimeout(toastTimer.current);
+    setToast(m);
+    toastTimer.current=window.setTimeout(()=>setToast(""),4500);
+  }, []);
+  useEffect(()=>()=>clearTimeout(toastTimer.current),[]);
 
   const save = useCallback(async () => {
     if (!activeRel) { flash(T("请先新建或打开笔记")); return; }
@@ -117,73 +173,210 @@ export default function App() {
   }, [activeRel, dirty, flash, refresh]);
 
   const createNote = useCallback(async (title: string) => {
+    if (recordingLock.current) { flash("请先停止并保存当前录音"); return; }
     setAskNew(false);
-    try { const meta = await invoke<{ rel: string }>("note_new", { title, dir: null }); await refresh(); setActiveRel(meta.rel); setContent(await invoke<string>("note_open", { path: meta.rel })); setDirty(false); flash(T("已新建")); } catch (e) { flash(String(e)); }
+    try { const meta = await invoke<{ rel: string; path: string }>("note_new", { title, dir: null }); await refresh(); setActiveRel(meta.rel); setAbsPath(meta.path); setContent(await invoke<string>("note_open", { path: meta.rel })); setDirty(false); flash(T("已新建")); } catch (e) { flash(String(e)); }
   }, [flash, refresh]);
 
   const openNote = useCallback(async (rel: string) => {
+    if (recordingLock.current) { flash("请先停止并保存当前录音"); return; }
     try {
       const disk = await invoke<string>("note_open", { path: rel });
       // 崩溃恢复：若有未清草稿且与磁盘不同，优先草稿并提示。
       let c = disk; let recovered = false;
       try { const draft = await invoke<string | null>("draft_take", { key: rel }); if (draft && draft !== disk) { c = draft; recovered = true; } } catch { /* noop */ }
-      setContent(c); setActiveRel(rel); setDirty(recovered);
-      try { const p = await invoke<{ path: string }>("note_props", { rel }); setAbsPath(p.path); } catch { setAbsPath(rel); }
+      const path=await invoke<{path:string}>("note_props",{rel}).then(v=>v?.path??rel).catch(()=>rel);
+      setContent(c); setActiveRel(rel);setAbsPath(path);setDirty(recovered);
       if (recovered) flash(T("已恢复未保存的草稿"));
     } catch (e) { flash(String(e)); }
   }, [flash]);
 
   const openFile = useCallback(async () => {
-    try { const f = await openDialog({ multiple: false, filters: [{ name: "Markdown", extensions: ["md"] }] }); if (f) { setContent(await invoke<string>("note_open", { path: f })); setActiveRel(f); setDirty(false); } } catch (e) { flash(String(e)); }
+    if (recordingLock.current) { flash("请先停止并保存当前录音"); return; }
+    try { const f = await openDialog({ multiple: false, filters: [{ name: "Markdown", extensions: ["md"] }] }); if (f) { setContent(await invoke<string>("note_open", { path: f })); setActiveRel(f); setAbsPath(f); setDirty(false); } } catch (e) { flash(String(e)); }
   }, [flash]);
 
   const extractSection = (c: string, heading: string): string => {
-    const m = c.match(new RegExp(`## ${heading}\\n([\\s\\S]*?)(?=\\n## |$)`));
-    return m ? m[1].trim() : "";
+    return sections(c).find(s=>s.name===heading)?.body??"\n\n";
   };
-  const toggleRecord = useCallback(async () => {
+  const [consent,setConsent]=useState(false);
+  const toggleRecord = useCallback(async (confirmed=false) => {
     if (recording.state === "active") { await recording.pause(); return; }
     if (recording.state === "paused") { await recording.resume(); return; }
-    if (recording.state === "idle") { recording.seed(extractSection(contentRef.current, "原文转写")); }
-    await recording.start(true, true);
-    setTimeout(() => { if (recording.error) setShowSettings(true); }, 300);
-  }, [recording]);
-
-  const stopRecord = useCallback(async () => {
-    await recording.stop();
+    if(recording.state==="interrupted")return;
+    if(security.locked || security.pending){setSettingsTab("security");setShowSettings(true);return;}
+    if (recordingLock.current || recording.state !== "idle" || timeline.loading || timeline.working) return;
+    if (!activeRel) { setAskNew(true); flash("请先新建笔记，再开始录音"); return; }
+    if (!confirmed) { setConsent(true); return; }
+    setConsent(false);
+    recordingLock.current = true;
     try {
-      // 用真实设备采样率加载，避免错误重采样造成杂音。
-      const rate = await invoke<number>("replay_master_rate").catch(() => 16000);
-      const raw = await invoke<ArrayBuffer>("replay_all");
-      playback.load(raw, rate && rate > 0 ? rate : 16000);
-      // 落盘为 WAV（正常保存，可在系统播放器打开）。
-      const dir = await invoke<string | null>("audio_dir_get").catch(() => null);
-      const slug = (activeRel ?? "recording").split("/").slice(-1)[0].replace(/\.md$/, "");
-      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-      let target = `${slug}-${stamp}.wav`;
-      if (dir) target = `${dir}/${target}`;
-      else { const sv = await saveDialog({ defaultPath: target, filters: [{ name: "WAV", extensions: ["wav"] }] }); if (!sv) return; target = sv; }
-      await invoke("replay_export_wav", { path: target });
-      flash(`${T("录音已保存")}: ${target.split("/").slice(-1)[0]}`);
-    } catch (e) { flash(String(e)); }
-  }, [recording, playback, activeRel, flash]);
+      await unlock();
+      setSaveError("");
+      await recording.start(extractSection(contentRef.current,"原文转写"),inputSource,mandarin);
+    } catch(e) { recordingLock.current=false; flash(String(e)); }
+  }, [recording,activeRel,timeline,playback,flash,inputSource,mandarin,locale,security.locked,security.pending]);
 
-  const aiGenerate = useCallback(async (kind: "questions" | "checklist" | "summary") => {
-    // 生成前校验：大模型配置 + Vault 脱敏（反馈要求）。
+  useEffect(()=>{
+    if(recording.state==="active") playback.clear();
+    if(recording.state==="idle" && !pending && !savingAudio) recordingLock.current=false;
+  },[recording.state,pending,savingAudio,playback.clear]);
+
+  const interrupted=recording.state==="interrupted";
+  const canStop=recording.state==="active" || recording.state==="paused" || interrupted;
+  useEffect(()=>{
+    if(!pending && recording.state==="idle" && !savingAudio)return;
+    const warn=(e:BeforeUnloadEvent)=>{e.preventDefault();e.returnValue="";};
+    window.addEventListener("beforeunload",warn);
+    return ()=>window.removeEventListener("beforeunload",warn);
+  },[pending,recording.state,savingAudio]);
+  const stopRecord = async () => {
+    if (!activeRel || savingAudio || (!canStop && !pending)) return;
+    setSavingAudio(true);
+    setSaveError("");
     try {
-      const pre = await invoke<{ model_configured: boolean; vault_ready: boolean; message: string }>("ai_precheck");
-      if (!pre.model_configured) { flash(pre.message); setSettingsTab("ai"); setShowSettings(true); return; }
-      if (!pre.vault_ready) { flash(pre.message); setSettingsTab("ai"); setShowSettings(true); return; }
-    } catch { /* precheck unavailable, continue */ }
+      const blocks = pending ?? await recording.stop();
+      if(blocks===null){
+        setSaveError("");
+        if(timeline.data.durationMs)await timeline.load(timeline.data);
+        return;
+      }
+      setPending(blocks);
+      const info = await invoke<Timeline>("replay_save",{ path:activeRel, blocks });
+      const saved=contentRef.current;
+      try {
+        await invoke("note_save",{path:activeRel,content:saved});
+      } catch(e) {
+        const draft=await invoke("draft_save",{key:activeRel,content:saved}).then(()=>true,()=>false);
+        throw new Error((draft?"录音已保存，正文已保留为草稿，请重试保存":"录音已保存，正文与草稿写入失败，请勿关闭窗口")+" · "+String(e));
+      }
+      if(contentRef.current===saved) {
+        setDirty(false);
+        await invoke("draft_clear",{key:activeRel}).catch(()=>undefined);
+      }
+      setPending(null);
+      setSaveError("");
+      await timeline.load(info);
+      flash(T("录音已保存"));
+    } catch(e) { setSaveError(String(e)); }
+    finally {setSavingAudio(false);}
+  };
+  const exportVoice=async()=>{
+    setConfirmExport(false);
+    if(security.locked || exporting || !activeRel)return;
+    setExporting(true);
+    try {
+      const path=await saveDialog({defaultPath:(locale==="en"?"Recording-":"录音-")+sourceNames[timeline.source]+".wav",filters:[{name:"WAV",extensions:["wav"]}]});
+      if(path){
+        await invoke("replay_export_wav",{path,notePath:activeRel,source:timeline.source});
+        flash("已导出 WAV");
+      }
+    }catch(e){flash(String(e));}finally{setExporting(false);}
+  };
+
+  const sources=useSources(activeRel?absPath||activeRel:"",questionText(content),locale==="en");
+  const generating=useRef(false);
+  const reportRequestError=useCallback((error:unknown)=>{
+    const detail=error instanceof Error?error.message:String(error);
+    if(/^Vault/i.test(detail.trim()) || /^(未配置 CheersAI Vault|写入 Vault 失败)/.test(detail)){
+      setSettingsTab("security");
+      setShowSettings(true);
+      if(locale==="en" && /[一-鿿]/.test(detail)){
+        flash(detail.startsWith("Vault 未配置") ? "Vault is not configured. Set up redaction in Security." : "Vault request failed. Check the redaction service and retry.");
+      }else flash(detail);
+    }else flash(detail);
+  },[flash,locale]);
+
+  const onQuestion: QuestionAction = (action,index,question) => {
+  if(generating.current||savingAudio||pending){flash(locale==="en"?"Wait for the current operation.":"请等待当前任务结束。");return;}
+  const current = contentRef.current;
+  const next = applyQuestion(current,action,index,question);
+  if (next === current) return;
+  if (action === "add" && recording.state !== "idle") {
+    if (!recording.insertQuestion(question)) flash(locale==="en"?"Recording is switching. Retry shortly.":"录音状态切换中，请稍后重试");
+    else flash(locale==="en"?"Added to transcript":"已加入原文待问清单");
+    return; // hook 已同步触发 onTranscript，不能再用 next 覆盖
+  }
+  if (action === "delete") {
+    if (!sources.valid || sources.pending) {
+      flash(locale==="en"?"Wait for references to finish loading.":"请等待资料加载或保存完成");
+      return;
+    }
+    const evidence = sources.saved.evidence;
+    if (evidence && extractSection(current,"AI推荐提问").trim() === evidence.questions) {
+      const remaining = extractSection(next,"AI推荐提问").trim();
+      if (remaining !== evidence.questions) sources.record(remaining,evidence.hits);
+    }
+  }
+  contentRef.current = next;
+  setContent(next);
+  setDirty(true);
+  if(action==="add"){setViewMode("verbatim");flash(locale==="en"?"Added to transcript":"已加入原文待问清单");}
+};
+
+  type Generation="questions"|"checklist"|"notes"|"summary";
+  const [sourceTask,setSourceTask]=useState<Generation>("questions");
+  const aiGenerate = useCallback(async (kind:Generation,reviewed?:Hit[])=>{
+    const sourceEpoch=sources.epoch.current;
+    const revision=sources.revision.current;
+    if(generating.current)return;
+    setSourceTask(kind);
+    if(!sources.valid||sources.pending){
+      setCopilot(true);sources.setExpanded(true);return;
+    }
+    if(sources.hasInput && !reviewed?.length){
+      setCopilot(true);sources.setExpanded(true);
+      if(!sources.fresh || !sources.preview)void sources.search();
+      return;
+    }
+    if(reviewed?.length && !sources.hasInput)return;
+    const live=recording.state==="active"||recording.state==="paused";
+    if((!live && recording.state!=="idle") || savingAudio || pending){
+      flash(locale==="en"?"Finish saving the recording before generating.":"请先停止并保存当前录音");return;
+    }
+    const requestedDoc=docRef.current;
+    const original=live?writeSection(contentRef.current,"原文转写",recording.confirmed.current):contentRef.current;
+    if(live&&!recording.confirmed.current.trim()){
+      flash(locale==="en"?"Wait for the first complete sentence.":"请等待首句转写完成。");return;
+    }
+    const en=locale==="en";
+    generating.current=true;
     setBusy(kind);
     try {
-      const cmd = kind === "questions" ? "ai_generate_questions" : kind === "checklist" ? "ai_generate_checklist" : "ai_generate_summary";
-      const r = await invoke<{ section: string; content: string; count: number; engine: string }>(cmd, { content: contentRef.current });
-      setContent((prev) => writeSection(prev, r.section, r.content));
+      await unlock();
+      const pre=await invoke<{mode?:string;model_configured:boolean;message:string}>("ai_precheck");
+      if(!pre.model_configured){
+        setSettingsTab("ai");setShowSettings(true);flash(pre.message);return;
+      }
+      if(docRef.current!==requestedDoc || ((sources.epoch.current!==sourceEpoch || sources.revision.current!==revision)))return;
+      const cmd={notes:"ai_generate_notes",questions:"ai_generate_questions",checklist:"ai_generate_checklist",summary:"ai_generate_summary"}[kind];
+      const r=await invoke<{section:string;content:string;count:number;engine:string}>(cmd,{
+        content:"## 原文转写\n"+questionText(original),...(reviewed?.length?{references:reviewed.map(h=>h.text)}:{})
+      });
+      if((sources.epoch.current!==sourceEpoch || sources.revision.current!==revision))return;
+      if(docRef.current!==requestedDoc)return;
+      if(!r?.content?.trim() || !r.count){flash(en?"No grounded result. Previous content kept.":"没有可核对的结果，已保留原内容。");return;}
+      if(!questionText(contentRef.current).startsWith(questionText(original)) || extractSection(original,r.section)!==extractSection(contentRef.current,r.section)){
+        flash(en?"Transcript changed. Generate again.":"原文已变化，请重新生成。");return;
+      }
+      if(pre.mode==="online" && r.engine!=="online" && extractSection(original,r.section).trim()){
+        flash(en?"Online response unusable. Previous result kept.":"未获得有效在线结果，已保留原内容。");
+        setCopilot(true);return;
+      }
+      contentRef.current=writeSection(contentRef.current,r.section,r.content);
+      setContent(contentRef.current);
+      if(kind==="questions"){sources.record(r.content.trim(),reviewed??[]);setCopilot(true);}
+      if(kind!=="questions"){
+        setViewMode("notes");
+        if(reviewed?.length){if(sources.dirty)void sources.save();sources.setExpanded(false);}
+        requestAnimationFrame(()=>document.querySelector<HTMLElement>(kind==="checklist"?".reading-addendum":kind==="notes"?"[data-note-generated]":"[data-note-summary]")?.scrollIntoView({block:"start"}));
+      }
       setDirty(true);
-      flash(`已生成 ${r.count} 条「${r.section}」（${r.engine === "online" ? "在线模型·已脱敏" : "本地规则降级"}）`);
-    } catch (e) { flash(String(e)); } finally { setBusy(""); }
-  }, [flash]);
+      const engine=r.engine==="online"?(en?"Redacted online":"在线模型 · 已脱敏"):
+        pre.mode==="rules"?(en?"Local rules":"本地规则"):(en?"Online result unavailable · Local fallback":"未获得有效在线结果 · 已用本地规则");
+      flash((kind==="checklist"?(en?"Highlights & actions":"要点与行动"):T(r.section))+" · "+r.count+" · "+engine);
+    }catch(e){reportRequestError(e);}finally{generating.current=false;setBusy("");}
+  }, [flash,reportRequestError,locale,recording.state,recording.confirmed,savingAudio,pending,sources]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -202,10 +395,10 @@ export default function App() {
 
   // 自动保存草稿（防抖 800ms），异常关闭后可恢复。
   useEffect(() => {
-    if (!activeRel) return;
+    if (!activeRel || !dirty) return;
     const t = setTimeout(() => { void invoke("draft_save", { key: activeRel, content: contentRef.current }).catch(() => undefined); }, 800);
     return () => clearTimeout(t);
-  }, [content, activeRel]);
+  }, [content, activeRel, dirty]);
 
   const exportAs = useCallback(async (kind: "html" | "word" | "pdf") => {
     if (!activeRel) { flash(T("请先打开一篇笔记")); return; }
@@ -229,19 +422,21 @@ export default function App() {
       setSel({ x: r.left, y: r.bottom + 6, text });
     } else setSel(null);
   }
-  async function addSensitive() { if (!sel) return; try { await invoke("vault_add_sensitive_term", { term: sel.text, category: "note-global" }); flash(T("已加入敏感词库")); } catch (e) { flash(String(e)); } setSel(null); }
+  async function addSensitive() { if (!sel) return; try { await invoke("vault_add_sensitive_term", { term: sel.text, category: "note-global" }); flash(T("已加入敏感词库")); } catch (e) { reportRequestError(e); } setSel(null); }
 
   const changeTheme = useCallback((patch: Partial<Theme>) => {
     setTheme((prev) => { if (!prev) return prev; const next = { ...prev, ...patch }; applyTheme(next); void saveTheme(next as ThemeConfig); return next; });
   }, []);
 
+  const sidebarMax=Math.max(200,Math.min(440,Math.floor(viewport-460-(copilot?Math.min(300,viewport*.27):0))));
+  const effectiveWidth=Math.min(sidebarWidth,sidebarMax);
   function startResize(e: React.MouseEvent) {
     e.preventDefault();
-    const startX = e.clientX; const startW = sidebarWidth;
+    const startX = e.clientX; const startW = effectiveWidth;
     const move = (ev: MouseEvent) => {
       const w = startW + ev.clientX - startX;
       if (w < 120) { setSidebarOpen(false); return; } // 拖到最小自动关闭
-      setSidebarWidth(Math.max(160, Math.min(520, w)));
+      setSidebarWidth(Math.max(200, Math.min(sidebarMax, w)));
     };
     const up = () => { window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up); document.body.style.cursor = ""; };
     window.addEventListener("mousemove", move); window.addEventListener("mouseup", up); document.body.style.cursor = "col-resize";
@@ -256,7 +451,7 @@ export default function App() {
     </div>
   );
   const bs = theme.buttonStyle;
-  const sI = bs !== "text", sT = bs !== "icon";
+
 
   const menus: Record<string, { label: string; run: () => void }[]> = {
     文件: [
@@ -270,6 +465,8 @@ export default function App() {
     ],
     编辑: [{ label: T("撤销"), run: () => document.execCommand("undo") }, { label: T("重做"), run: () => document.execCommand("redo") }],
     视图: [
+      { label: locale==="en"?"Checklist notes":"清单体笔记", run: () => setViewMode("notes") },
+      { label: locale==="en"?"Transcript":"逐字原文", run: () => setViewMode("verbatim") },
       { label: T("源码"), run: () => setViewMode("source") },
       { label: T("分栏"), run: () => setViewMode("split") },
       { label: T("预览"), run: () => setViewMode("preview") },
@@ -277,9 +474,14 @@ export default function App() {
       { label: `${T("命令面板")}  ⌘K`, run: () => setShowPalette(true) },
     ],
     插入: [
-      { label: T("清单体格式化"), run: () => void aiGenerate("checklist") },
+      { label: locale==="en"?"Extract highlights":"提炼要点", run: () => void aiGenerate("checklist") },
       { label: T("AI推荐提问"), run: () => void aiGenerate("questions") },
       { label: T("全文内容摘要"), run: () => void aiGenerate("summary") },
+    ],
+    格式: [
+      ...[["加粗","**"],["斜体","*"],["行内代码","`"]].map(([label,marker])=>({
+        label:T(label),run:()=>{ setViewMode(v=>v==="source"?v:"split"); window.dispatchEvent(new CustomEvent("note-format",{detail:marker})); }
+      })),
     ],
     工具: [
       { label: recording.state === "active" ? T("暂停录音") : recording.state === "paused" ? T("继续录音") : T("开始录音"), run: () => void toggleRecord() },
@@ -295,107 +497,193 @@ export default function App() {
     <I18nContext.Provider value={i18n}>
     <div className="app-shell">
       <header className="titlebar">
-        <div className="brand-mini" title="CheersAI Note"><span className="brand-mini__mark" /></div>
+        <div className="brand-mini" title="CheersAI Note"><img src={logoUrl} alt="CheersAI Note" /></div>
         <span className="topbar-slogan"><span>{T("不止安心地记录")}</span><span>{T("更能智慧地提问")}</span></span>
-        <nav className="menubar" onMouseLeave={() => setMenuOpen(null)}>
+        <nav className="menubar" aria-label={locale==="en"?"Main menu":"主菜单"} onKeyDown={e=>{if(e.key==="Escape"){e.currentTarget.querySelector<HTMLElement>('[aria-expanded=true]')?.focus();setMenuOpen(null);}}} onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))setMenuOpen(null);}} onMouseLeave={() => setMenuOpen(null)}>
           {Object.keys(menus).map((name) => {
-            const nameKey: Record<string,string> = {"文件":"file","编辑":"edit","视图":"view","插入":"insert","工具":"tools","帮助":"help"};
+            const nameKey: Record<string,string> = {"文件":"file","编辑":"edit","视图":"view","插入":"insert","格式":"format","工具":"tools","帮助":"help"};
             return (
             <div key={name} className="menu-item">
-              <button className="menu-label" onClick={() => setMenuOpen(menuOpen === name ? null : name)}>{i18n.t(nameKey[name])}</button>
+              <button className="menu-label" aria-expanded={menuOpen===name} onClick={() => setMenuOpen(menuOpen === name ? null : name)}>{i18n.t(nameKey[name])}</button>
               {menuOpen === name && <div className="menu-dropdown">{menus[name].map((it) => <button key={it.label} onClick={() => { setMenuOpen(null); it.run(); }}>{it.label}</button>)}</div>}
             </div>
             );
           })}
         </nav>
-        <div className="titlebar-actions"><button className="icon-btn" title={T("命令面板")} onClick={() => setShowPalette(true)}>⌘K</button></div>
+        <div className="titlebar-actions"><button className="icon-btn" title={T("命令面板")} onClick={() => setShowPalette(true)}><Command aria-hidden="true"/>K</button></div>
       </header>
 
       {/* 播放条（Pear Note 风格）：录音状态 + 停止 + 拖动播放 */}
-      <div className="playbar">
-        <button className={"playbar-rec" + (recording.state === "active" || recording.state === "paused" ? " active" : "")} onClick={() => void toggleRecord()} title={recording.state === "active" ? T("暂停") : recording.state === "paused" ? T("继续") : T("录音")}>
-          {recording.state === "active" ? "⏸" : recording.state === "paused" ? "▶" : "●"}
+      <div className="playbar" role="group" aria-label={locale==="en"?"Audio":"音频控制"}>
+        {security.locked&&<button data-unlock onClick={()=>{setSettingsTab("security");setShowSettings(true);}}><LockKeyhole aria-hidden="true"/>{locale==="en"?"Recordings locked":"录音已锁定"}</button>}
+        <select aria-label={T("录音来源")} title={T("请先取得录音同意")} disabled={recording.state!=="idle" || savingAudio} value={inputSource} onChange={e=>setInputSource(e.target.value as Source)}>
+          <option value="mix">{T("系统声 + 麦克风")}</option><option value="mic">{T("仅麦克风")}</option><option value="system">{T("仅系统声")}</option>
+        </select>
+        <button disabled={interrupted || security.pending || savingAudio || !!pending || timeline.loading || timeline.working || (recording.state!=="idle" && !canStop)} className={"playbar-rec" + (recording.state === "active" || recording.state === "paused" ? " active" : "")} onClick={() => void toggleRecord()} title={recording.state === "active" ? T("暂停") : recording.state === "paused" ? T("继续") : T("录音")}>
+          {recording.state==="active"?<Pause/>:recording.state==="paused"?<Play/>:<Mic/>}
         </button>
-        <button className="icon-btn" onClick={() => void stopRecord()} title={T("停止录音")}>■</button>
+        <button className="icon-btn" disabled={savingAudio || (!canStop && !pending)} onClick={() => void stopRecord()} title={T("停止录音")}>{(pending || interrupted) && !savingAudio ? T("重试保存") : <Square fill="currentColor"/>}</button>
         <span className="playbar-time">{mmss(recording.state !== "idle" ? recording.seconds : playback.position)} / {playback.duration ? mmss(playback.duration) : mmss(recording.seconds)}</span>
-        <button className="icon-btn" onClick={() => playback.toggle()} disabled={!playback.duration} title={playback.playing ? T("暂停播放") : T("播放")}>{playback.playing ? "⏸" : "▶"}</button>
-        <input className="playbar-seek" type="range" min={0} max={Math.max(playback.duration, 0.1)} step={0.1}
+        <button className="icon-btn" onClick={() => playback.toggle()} disabled={!playback.duration} title={playback.playing ? T("暂停播放") : T("播放")}>{playback.playing?<Pause/>:<Play fill="currentColor"/>}</button>
+        <input disabled={!playback.duration} aria-label={locale==="en"?"Playback position":"回听进度"} className="playbar-seek" type="range" min={0} max={Math.max(playback.duration, 0.1)} step={0.1}
           value={recording.state !== "idle" ? recording.seconds : playback.position}
           onChange={(e) => playback.seek(Number(e.target.value))} />
         <label className="playbar-speed">{T("速度")}
-          <select defaultValue={1} onChange={(e) => playback.setRate(Number(e.target.value))}>
+          <select aria-label={T("速度")} defaultValue={1} onChange={(e) => playback.setRate(Number(e.target.value))}>
             {[0.75, 1, 1.25, 1.5, 2].map((v) => <option key={v} value={v}>{v}×</option>)}
           </select>
         </label>
-        {recording.error && <span className="playbar-err">{recording.error}</span>}
+        {!!timeline.data.durationMs && recording.state==="idle" && <>
+          <select aria-label={T("音轨")} disabled={timeline.working} value={timeline.source} onChange={e=>void timeline.load(timeline.data,e.target.value as Source)}>
+            {timeline.data.tracks.map(t=><option key={t.source} value={t.source}>{sourceNames[t.source]}</option>)}
+          </select>
+          <button onClick={()=>timeline.setExpanded(!timeline.expanded)} aria-expanded={timeline.expanded}><AudioLines aria-hidden="true"/>{T("分段")}</button>
+          <button disabled={timeline.working || playback.position<=0 || playback.position>=playback.duration} onClick={()=>void timeline.changeCuts([...timeline.data.cuts,Math.round(playback.position*1000)])}><Scissors aria-hidden="true"/>{T("在此切分")}</button>
+          <button disabled={timeline.working} onClick={()=>void timeline.identify()}><Users aria-hidden="true"/>{T(timeline.working?"处理中…":"区分说话人")}</button>
+          <button disabled={exporting||security.pending} onClick={()=>setConfirmExport(true)} title={T("导出当前音轨为未加密的 WAV 文件")}><Download aria-hidden="true"/>{T("导出 WAV")}</button>
+        </>}
+        {(savingAudio || timeline.loading) && <span>{T(savingAudio?"保存中…":"加载中…")}</span>}
+        {[saveError,recording.error,...recording.quality,timeline.error,playback.error].filter(Boolean).map((err,i)=><Notice key={i} feedback={{text:message(err,locale),kind:"error"}}/>)}
       </div>
+      {!!playback.duration && <AudioPane expanded={timeline.expanded} toggle={()=>timeline.setExpanded(!timeline.expanded)} en={locale==="en"}>
+        <Regions timeline={timeline.data} source={timeline.source} play={playback.playFrom} turns={timeline.turns} changeCuts={timeline.changeCuts}/>
+      </AudioPane>}
 
-      <div className="toolbar">
-        <button onClick={() => setAskNew(true)}>{sI && "＋"} {sT && i18n.t("newNote")}</button>
-        <button onClick={() => void openFile()}>{sI && "📂"} {sT && i18n.t("open")}</button>
-        <button onClick={() => void save()}>{sI && "💾"} {sT && i18n.t("save") + (dirty ? " •" : "")}</button>
+      <ToolStrip label={locale==="en"?"Note tools":"笔记工具"}>
+        <button title={sidebarOpen?T("关闭文件树"):T("显示文件树")} aria-expanded={sidebarOpen} onClick={()=>setSidebarOpen(!sidebarOpen)}><PanelLeft/></button>
+        <Tool icon={FilePlus2} style={bs} label={i18n.t("newNote")} run={()=>setAskNew(true)}/>
+        <Tool icon={FolderOpen} style={bs} label={i18n.t("open")} run={()=>void openFile()}/>
+        <Tool icon={Save} style={bs} label={i18n.t("save")} dirty={dirty} run={()=>void save()}/>
         <span className="toolbar-sep" />
-        <button disabled={!!busy} onClick={() => void aiGenerate("questions")}>{sI && "❓"} {sT && i18n.t("ask")}</button>
-        <button disabled={!!busy} onClick={() => void aiGenerate("checklist")}>{sI && "☑"} {sT && i18n.t("checklist")}</button>
-        <button disabled={!!busy} onClick={() => void aiGenerate("summary")}>{sI && "≡"} {sT && i18n.t("summary")}</button>
+        <Tool icon={MessagesSquare} style={bs} label={i18n.t("ask")} disabled={!!busy} run={()=>void aiGenerate("questions")}/>
+        <Tool icon={ListChecks} style={bs} label={locale==="en"?"Highlights":"提炼要点"} disabled={!!busy} run={()=>void aiGenerate("checklist")}
+          tip={locale==="en"?"Extract highlights without changing the transcript":"提炼要点与行动，保留原话"}/>
+        <Tool icon={NotebookPen} style={bs} label={locale==="en"?"Generate notes":"生成笔记"} disabled={!!busy} run={()=>void aiGenerate("notes")}/>
+        <Tool icon={AlignLeft} style={bs} label={i18n.t("summary")} disabled={!!busy} run={()=>void aiGenerate("summary")}/>
         <span className="toolbar-spacer" />
+        <button onClick={()=>setCopilot(!copilot)} aria-expanded={copilot}><PanelRight aria-hidden="true"/>{locale==="en"?"Copilot":"副驾"}</button>
         <div className="view-toggle">
-          <button className={viewMode === "source" ? "active" : ""} onClick={() => setViewMode("source")}>{i18n.t("source")}</button>
-          <button className={viewMode === "split" ? "active" : ""} onClick={() => setViewMode("split")}>{i18n.t("split")}</button>
-          <button className={viewMode === "preview" ? "active" : ""} onClick={() => setViewMode("preview")}>{i18n.t("preview")}</button>
+          <button aria-pressed={viewMode==="notes"} className={viewMode==="notes"?"active":""} onClick={()=>setViewMode("notes")}>{locale==="en"?"Notes":"清单体"}</button>
+          <button aria-pressed={viewMode==="verbatim"} className={viewMode==="verbatim"?"active":""} onClick={()=>setViewMode("verbatim")}>{locale==="en"?"Transcript":"逐字原文"}</button>
+          <button aria-pressed={viewMode==="source"} className={viewMode === "source" ? "active" : ""} onClick={() => setViewMode("source")}>{i18n.t("source")}</button>
+          <button aria-pressed={viewMode==="split"} className={viewMode === "split" ? "active" : ""} onClick={() => setViewMode("split")}>{i18n.t("split")}</button>
+          <button aria-pressed={viewMode==="preview"} className={viewMode === "preview" ? "active" : ""} onClick={() => setViewMode("preview")}>{i18n.t("preview")}</button>
         </div>
-      </div>
+      </ToolStrip>
 
       <main className="main">
         {sidebarOpen && (
-          <aside className="sidebar" style={{ width: sidebarWidth }}>
+          <aside className="sidebar" id="note-library" style={{width:effectiveWidth}}>
             <FileTree
+              dirty={dirty}
+              blocked={recording.state!=="idle"?(locale==="en"?"Stop recording first.":"请先停止录音。"):
+                pending||savingAudio?(locale==="en"?"Finish saving the recording first.":"请先完成录音保存。"):
+                sources.dirty?(locale==="en"?"Save question references first.":"请先保存副驾中的提问资料。"):
+                busy||sources.pending?(locale==="en"?"Wait for the current task to finish.":"请等待当前任务完成。"):undefined}
+              onPathChange={(from,to)=>{
+                if(!activeRel || (activeRel!==from && !activeRel.startsWith(from+"/")))return;
+                if(to===null){
+                  setActiveRel(null);setAbsPath("");setDirty(false);setContent(MEETING_TEMPLATE);
+                  setSaveError("");return;
+                }
+                const rel=to+activeRel.slice(from.length);
+                setActiveRel(rel);
+                setAbsPath(absPath.endsWith(activeRel)?absPath.slice(0,-activeRel.length)+rel:rel);
+                void invoke<{path:string}>("note_props",{rel}).then(p=>{if(docRef.current===rel&&p?.path)setAbsPath(p.path);}).catch(()=>undefined);
+              }}
               tree={tree} activeRel={activeRel}
               onOpen={(rel) => void openNote(rel)} onChanged={() => void refresh()} flash={flash}
               onClose={() => setSidebarOpen(false)}
               onSettings={() => setShowSettings(true)}
-              onLogin={() => { setShowLogin(true); void invoke<{ kind: string }>("login_state").then(setLoginState).catch(() => undefined); void invoke<string>("login_server_get").then(setServerUrl).catch(() => undefined); }}
+              onLogin={() => { setShowLogin(true); void invoke<{ kind: string }>("login_state").then(setLoginState).catch(() => undefined); void invoke<string>("login_server_get").then(v=>setServerUrl(v??"")).catch(() => undefined); }}
               loggedIn={loginState.kind === "authenticated"}
             />
-            <div className="sidebar-resizer" onMouseDown={(e) => startResize(e)} />
+            <div className="sidebar-resizer" role="separator" tabIndex={0} aria-orientation="vertical"
+              aria-label={locale==="en"?"Library width":"文件栏宽度"} aria-controls="note-library" aria-valuemin={200} aria-valuemax={sidebarMax} aria-valuenow={effectiveWidth}
+              onMouseDown={startResize} onKeyDown={e=>{
+                const sizes:Record<string,number>={ArrowLeft:effectiveWidth-16,ArrowRight:effectiveWidth+16,Home:200,End:sidebarMax};
+                if(e.key==="Enter")setSidebarOpen(false);
+                else if(Object.hasOwn(sizes,e.key))setSidebarWidth(Math.min(sidebarMax,Math.max(200,sizes[e.key])));
+                else return;
+                e.preventDefault();
+              }}/>
           </aside>
         )}
         <section className="editor-pane" onMouseUp={() => onPreviewMouseUp()}>
-          <Editor docId={activeRel ?? "new"} content={content} theme={theme} mode={viewMode} onChange={(v) => { setContent(v); setDirty(true); }} lines={recording.lines} onSeek={(s) => playback.seek(s)} />
+          <Editor position={playback.playing?Math.floor(playback.position*10)*100:-1} en={locale==="en"} docId={activeRel ?? "new"} content={content} theme={theme} mode={viewMode} onChange={(v) => { contentRef.current=v; setContent(v); setDirty(true); }} lines={!security.locked && playback.duration ? timeline.data.blocks : undefined} onSeek={timeline.locate} />
         </section>
+        {copilot && <Copilot onQuestion={onQuestion} key={activeRel} content={content}
+          evidence={sources.valid?sources.saved.evidence:undefined}
+          picker={<SourcePicker state={sources} busy={!!busy} task={sourceTask} ask={()=>void aiGenerate(sourceTask,sources.chosen)}
+            settings={()=>{setSettingsTab("ai");setShowSettings(true);}}/>} en={locale==="en"} locate={index=>{
+          if(viewMode==="source"||viewMode==="split")setViewMode("notes");
+          requestAnimationFrame(()=>{
+            const row=document.querySelector<HTMLElement>(`.reading [data-utterance="${index}"]`);
+            if(!row){
+              const line=questionText(content).split("\n")[index];
+              if(line)window.dispatchEvent(new CustomEvent("locate-note-text",{detail:line}));
+              setViewMode("source");
+              return;
+            }
+            row.focus({preventScroll:true});
+            row.scrollIntoView({block:"center"});
+          });
+        }}/>}
       </main>
 
       <footer className="statusbar">
-        <button className="privacy-badge" onClick={() => setShowPrivacy(true)}>{i18n.t("localPrivacy")}</button>
+        <AiLedger en={locale==="en"}/>
+        <button className="privacy-badge" title={T("有权限的应用可读取或同步明文内容。录音与回听索引加密，导出 WAV 为明文。")} onClick={() => setShowPrivacy(true)}><ShieldCheck aria-hidden="true"/>{i18n.t("localPrivacy")}</button>
+        <button className="version-link" title={locale==="en"?"Version and updates":"版本与更新"} onClick={()=>{setSettingsTab("about");setShowSettings(true);}}>v{config.version}{updates.available?" ↑":""}</button>
         <span className="status-spacer" />
         {activeRel && <span className="status-path" title={absPath}>{absPath || activeRel}</span>}
-        {activeRel && absPath && <button className="icon-btn" title={T("复制绝对路径")} onClick={() => { void navigator.clipboard.writeText(absPath); flash("已复制绝对路径"); }}>⧉</button>}
+        {activeRel && absPath && <button className="icon-btn" title={T("复制绝对路径")} onClick={() => { void navigator.clipboard.writeText(absPath); flash("已复制绝对路径"); }}><Copy/></button>}
         {!activeRel && <span>{i18n.t("unsavedNote")}</span>}
         <span>{content.length} {i18n.t("words")}</span>
         <span>{dirty ? i18n.t("notSaved") : i18n.t("saved")}</span>
       </footer>
 
+      {consent && <div className="modal"><div role="dialog" className="modal-box">
+        <h2>{locale==="en"?"Recording consent":"录音确认"} · {sourceNames[inputSource]}</h2>
+        <label>{locale==="en"?"Speech recognition":"语音识别"}<select value={mandarin?"zh":"auto"} onChange={e=>setMandarin(e.target.value==="zh")}>
+          <option value="auto">{locale==="en"?"Auto · multilingual":"自动 · 多语言"}</option>
+          <option value="zh">{locale==="en"?"Mandarin · experimental":"普通话优先 · 试用"}</option>
+        </select></label>
+        <p>{locale==="en"?"Confirm participant consent. Notes and drafts are plaintext and may be synced by other apps.":"请确认已取得参与者的录音同意。正文和草稿为明文，有权限的应用可读取或同步。录音和索引加密保存。"}</p>
+        <button onClick={()=>setConsent(false)}>{T("取消")}</button>
+        <button data-confirm-recording onClick={()=>void toggleRecord(true)}>{locale==="en"?"Confirm and record":"已取得同意，开始录音"}</button>
+      </div></div>}
       {askNew && <Prompt title={T("新建笔记")} initial={T("新笔记")} onOk={(t) => void createNote(t)} onCancel={() => setAskNew(false)} />}
 
-      {showPalette && (
-        <div className="palette" onClick={() => setShowPalette(false)}>
-          <div className="palette-box" onClick={(e) => e.stopPropagation()}>
-            <input autoFocus placeholder={T("输入命令…")} onKeyDown={(e) => { if (e.key === "Escape") setShowPalette(false); if (e.key === "Enter") { const v = (e.target as HTMLInputElement).value; setShowPalette(false); if (v.includes("新建")) setAskNew(true); else if (v.includes("保存")) void save(); else if (v.includes("设置")) setShowSettings(true); else if (v.includes("录音")) void toggleRecord(); else if (v.includes("隐私")) setShowPrivacy(true); else if (v.includes("打开")) void openFile(); } }} />
-            <ul><li onClick={() => { setShowPalette(false); setAskNew(true); }}>{T("新建笔记")} ⌘N</li><li onClick={() => { setShowPalette(false); void openFile(); }}>{T("打开文件")} ⌘O</li><li onClick={() => { setShowPalette(false); void save(); }}>{T("保存")} ⌘S</li><li onClick={() => { setShowPalette(false); void toggleRecord(); }}>{T("录音/暂停")} ⌘R</li><li onClick={() => { setShowPalette(false); setShowSettings(true); }}>{T("设置")}</li><li onClick={() => { setShowPalette(false); setShowAbout(true); }}>{T("关于")}</li><li onClick={() => { setShowPalette(false); setShowPrivacy(true); }}>{T("隐私协议")}</li></ul>
-          </div>
+      {showPalette && <CommandPalette close={()=>setShowPalette(false)} items={[
+        ...(["questions","checklist","notes","summary"] as const).map((kind,i)=>({id:"generate "+kind,label:(locale==="en"?["Ask","Highlights","Generate notes","Summary"]:["智能提问","提炼要点","生成笔记","全文摘要"])[i],run:()=>void aiGenerate(kind)})),
+        {id:"new note",label:"新建笔记",shortcut:"⌘N",run:()=>setAskNew(true)},
+        {id:"open file",label:"打开文件",shortcut:"⌘O",run:()=>void openFile()},
+        {id:"save",label:"保存",shortcut:"⌘S",run:()=>void save()},
+        {id:"record pause resume",label:"录音/暂停",shortcut:"⌘R",run:()=>void toggleRecord()},
+        {id:"settings",label:"设置",run:()=>setShowSettings(true)},
+        {id:"about",label:"关于",run:()=>setShowAbout(true)},
+        {id:"privacy",label:"隐私协议",run:()=>setShowPrivacy(true)},
+        {id:"recording security vault redaction 录音安全 脱敏 敏感词",label:locale==="en"?"Security":"安全管理",run:()=>{setSettingsTab("security");setShowSettings(true);}},
+      ]}/>}
+      {confirmExport && <div className="modal" onClick={()=>setConfirmExport(false)}>
+        <div className="modal-box" role="alertdialog" aria-labelledby="wav-warning" onClick={e=>e.stopPropagation()}>
+          <h2 id="wav-warning">{locale==="en"?"Export unencrypted audio?":"导出未加密录音？"}</h2>
+          <p>{locale==="en"?"Anyone with access to the WAV can play it. The encrypted original stays intact.":"有文件权限的人均可播放 WAV 副本。原始加密录音保持不变。"}</p>
+          <div className="prompt-actions"><button autoFocus onClick={()=>setConfirmExport(false)}>{T("取消")}</button>
+            <button className="primary" onClick={()=>void exportVoice()}>{locale==="en"?"Save WAV copy":"保存 WAV 副本"}</button></div>
         </div>
-      )}
-
-      <SettingsModal open={showSettings} onClose={() => setShowSettings(false)} theme={theme} changeTheme={changeTheme} flash={flash} viewMode={viewMode} setViewMode={setViewMode} initialTab={settingsTab} locale={locale} changeLocale={changeLocale} />
+      </div>}
+      <SettingsModal updates={updates} dirty={dirty||sources.dirty||!!busy} sources={sources} security={security} blocked={recording.state!=="idle"||!!pending||savingAudio||timeline.loading||timeline.working||exporting} open={showSettings} onClose={() => setShowSettings(false)} theme={theme} changeTheme={changeTheme} flash={flash} viewMode={viewMode} setViewMode={setViewMode} initialTab={settingsTab} locale={locale} changeLocale={changeLocale} />
 
       {showAbout && (
         <div className="modal" onClick={() => setShowAbout(false)}>
           <div className="modal-box about-box" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-head"><h2>{T("关于")}</h2><button className="icon-btn" onClick={() => setShowAbout(false)}>✕</button></div>
+            <div className="modal-head"><h2>{T("关于")}</h2><button className="icon-btn" onClick={() => setShowAbout(false)} aria-label={locale==="en"?"Close":"关闭"}><X/></button></div>
             <About />
             <div className="modal-subhead"><h3>{T("隐私政策")}</h3></div>
-            <div className="privacy-summary">{PRIVACY_SUMMARY.map((r) => <div key={r.item}><strong>{r.item}</strong>：{r.collected} — {r.detail}</div>)}</div>
-            <pre className="privacy-full">{PRIVACY_FULL}</pre>
+            <div className="privacy-summary">{(locale==="en"?PRIVACY_SUMMARY_EN:PRIVACY_SUMMARY).map((r) => <div key={r.item}><strong>{r.item}</strong>{locale==="en"?": ":"："}{r.collected} — {r.detail}</div>)}</div>
+            <PolicyPreview text={locale==="en"?PRIVACY_FULL_EN:PRIVACY_FULL}/>
           </div>
         </div>
       )}
@@ -403,7 +691,7 @@ export default function App() {
       {showLogin && (
         <div className="modal" onClick={() => setShowLogin(false)}>
           <div className="modal-box" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-head"><h2>{T("登录")}</h2><button className="icon-btn" onClick={() => setShowLogin(false)}>✕</button></div>
+            <div className="modal-head"><h2>{T("登录")}</h2><button className="icon-btn" onClick={() => setShowLogin(false)} aria-label={locale==="en"?"Close":"关闭"}><X/></button></div>
             <p className="muted">{T("不登录也能使用全部本地功能。")}</p>
             <fieldset><legend>{T("服务端地址")}</legend><label>{T("地址")} <input value={serverUrl} placeholder="https://your-server" onChange={(e) => setServerUrl(e.target.value)} /></label><button onClick={() => void invoke("login_server_set", { url: serverUrl }).then(() => flash("已保存")).catch((e) => flash(String(e)))}>{T("保存")}</button></fieldset>
             <fieldset><legend>{T("微信扫码登录")}</legend><button onClick={() => void invoke<string>("login_wechat_qr").then((qr) => { setLoginState({ kind: "qr_pending", qr_content: qr }); flash(T("请用微信扫码")); }).catch((e) => flash(String(e)))}>{T("获取二维码")}</button>{loginState.qr_content && <div className="qr-box">{loginState.qr_content}</div>}<button onClick={() => void invoke<{ kind: string }>("login_wechat_poll").then((st) => { setLoginState(st); flash(st.kind === "authenticated" ? T("已登录") : T("等待确认")); }).catch((e) => flash(String(e)))}>{T("确认登录")}</button></fieldset>
@@ -415,9 +703,9 @@ export default function App() {
       {showPrivacy && (
         <div className="modal" onClick={() => setShowPrivacy(false)}>
           <div className="modal-box" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-head"><h2>{T("隐私政策")}</h2><button className="icon-btn" onClick={() => setShowPrivacy(false)}>✕</button></div>
-            <div className="privacy-summary">{PRIVACY_SUMMARY.map((r) => <div key={r.item}><strong>{r.item}</strong>：{r.collected} — {r.detail}</div>)}</div>
-            <pre className="privacy-full">{PRIVACY_FULL}</pre>
+            <div className="modal-head"><h2>{T("隐私政策")}</h2><button className="icon-btn" onClick={() => setShowPrivacy(false)} aria-label={locale==="en"?"Close":"关闭"}><X/></button></div>
+            <div className="privacy-summary">{(locale==="en"?PRIVACY_SUMMARY_EN:PRIVACY_SUMMARY).map((r) => <div key={r.item}><strong>{r.item}</strong>{locale==="en"?": ":"："}{r.collected} — {r.detail}</div>)}</div>
+            <PolicyPreview text={locale==="en"?PRIVACY_FULL_EN:PRIVACY_FULL}/>
           </div>
         </div>
       )}
@@ -429,13 +717,12 @@ export default function App() {
         </div>
       )}
 
-      {toast && <div className="toast">{toast}</div>}
+      {toast && <div className="toast"><Notice feedback={{kind:/失败|无效|无法|错误|未获得|未配置|未就绪|必须|error|failed|unavailable/i.test(toast)?"error":"info",text:message(T(toast),locale)}}/></div>}
     </div>
     </I18nContext.Provider>
   );
 }
 
-type SkillInfo = { id: string; name: string; version: string; format: string; content: string; source: string };
 
 
 function Toggle({ on, onChange }: { on: boolean; onChange: (v: boolean) => void }) {
@@ -460,28 +747,20 @@ function FontPicker({ label, value, fonts, onChange }: { label: string; value: s
   );
 }
 
-function SettingsModal({ open, onClose, theme, changeTheme, flash, viewMode, setViewMode, initialTab, locale, changeLocale }: {
-  open: boolean; onClose: () => void; theme: Theme; changeTheme: (p: Partial<Theme>) => void; flash: (m: string) => void; viewMode: ViewMode; setViewMode: (m: ViewMode) => void; initialTab?: string; locale: Locale; changeLocale: (l: Locale) => void;
+type SettingsTab="security" | "about" | "appearance" | "editor" | "files" | "hotkeys" | "plugins" | "skills" | "ai";
+function SettingsModal({ updates,dirty,sources,security,blocked,open, onClose, theme, changeTheme, flash, viewMode, setViewMode, initialTab, locale, changeLocale }: SecurityProps & {
+  updates:Updates;dirty:boolean;
+  sources:ReturnType<typeof useSources>;
+  open: boolean; onClose: () => void; theme: Theme; changeTheme: (p: Partial<Theme>) => void; flash: (m: string) => void; viewMode: ViewMode; setViewMode: (m: ViewMode) => void; initialTab?: SettingsTab; locale: Locale; changeLocale: (l: Locale) => void;
 }) {
-  const [tab, setTab] = useState<"about" | "appearance" | "editor" | "files" | "hotkeys" | "plugins" | "skills" | "ai">((initialTab as never) || "appearance");
-  useEffect(() => { if (open && initialTab) setTab(initialTab as never); }, [open, initialTab]);
+  const [selectedTab,setTab]=useState<SettingsTab>();
+  const tab=selectedTab??initialTab??"appearance";
+  useEffect(()=>{if(!open)setTab(undefined);},[open]);
   const [components, setComponents] = useState<{ id: string; label: string; installed: boolean; reason: string | null }[]>([]);
   const [localRoot, setLocalRoot] = useState("");
   const [vault, setVault] = useState("");
   const [audio, setAudio] = useState("");
-  const [modelMode, setModelMode] = useState<"rules" | "local" | "online">("online");
-  const [endpoint, setEndpoint] = useState("");
-  const [modelId, setModelId] = useState("");
-  const [apiKey, setApiKey] = useState("");
-  const [hasKey, setHasKey] = useState(false);
-  const [testResult, setTestResult] = useState("");
-  const [models, setModels] = useState<string[]>([]);
-  const [modelLoading, setModelLoading] = useState(false);
-  const [skills, setSkills] = useState<SkillInfo[]>([]);
-  const [activeSkill, setActiveSkill] = useState<SkillInfo | null>(null);
-  const [skillDraft, setSkillDraft] = useState("");
   const [fonts, setFonts] = useState<string[]>([]);
-  const [autoUpdate, setAutoUpdate] = useState(true);
   const [loginKind, setLoginKind] = useState("anonymous");
   const [pos, setPos] = useState({ x: 0, y: 0 });
   const i18n = useI18n();
@@ -493,16 +772,9 @@ function SettingsModal({ open, onClose, theme, changeTheme, flash, viewMode, set
       .replace(/未安装/g, "Not installed")
       .replace(/组件/g, "Component");
   };
-  const skillLabel = (s: SkillInfo) => {
-    const map: Record<string, string> = {
-      "better-notes": "Better Notes",
-      "yitang-checklist-notes": locale === "en" ? "Checklist notes" : s.name,
-      "socratic-question": locale === "en" ? "Socratic questions" : s.name,
-    };
-    return locale === "en" ? (map[s.id] ?? s.name) : s.name;
-  };
   const settingsI18n = (label: string) => {
     const map: Record<string,string> = { "关于":"about","外观":"appearance","编辑器":"editorTab","文件与链接":"filesLinks","快捷键":"hotkeys","核心插件":"corePlugins","技能":"skills","AI 与模型":"aiModel" };
+    if(label==="安全管理")return locale==="en"?"Security":label;
     return i18n.t(map[label] ?? label);
   };
 
@@ -514,55 +786,19 @@ function SettingsModal({ open, onClose, theme, changeTheme, flash, viewMode, set
       void invoke<string>("vault_path").then(setVault).catch(() => undefined);
       void invoke<string | null>("audio_dir_get").then((v) => setAudio(v ?? "")).catch(() => undefined);
     }
-    if (tab === "ai") {
-      void invoke<boolean>("model_key_has").then(setHasKey).catch(() => undefined);
-      void invoke<{ model: { mode: string; endpoint: string; model_id: string } }>("config_load", { sessionId: null }).then((c) => { if (c?.model) { setModelMode(c.model.mode as typeof modelMode); setEndpoint(c.model.endpoint); setModelId(c.model.model_id); } }).catch(() => undefined);
-    }
-    if (tab === "skills") { void invoke<SkillInfo[]>("skill_list").then((s) => { setSkills(s); if (s[0]) { setActiveSkill(s[0]); setSkillDraft(s[0].content); } }).catch(() => undefined); }
-    if (tab === "appearance") { void invoke<string[]>("list_fonts").then(setFonts).catch(() => setFonts([])); }
+    if (tab === "appearance") { void invoke<string[]>("list_fonts").then(v=>setFonts(v??[])).catch(() => setFonts([])); }
     if (tab === "about") { void invoke<{ kind: string }>("login_state").then((s) => setLoginKind(s.kind)).catch(() => undefined); }
   }, [open, tab]);
 
   if (!open) return null;
-  const tabs: [typeof tab, string][] = [["about", "关于"], ["appearance", "外观"], ["editor", "编辑器"], ["files", "文件与链接"], ["hotkeys", "快捷键"], ["plugins", "核心插件"], ["skills", "技能"], ["ai", "AI 与模型"]];
+  const tabs: [SettingsTab, string][] = [["about", "关于"], ["appearance", "外观"], ["editor", "编辑器"], ["files", "文件与链接"], ["security","安全管理"], ["hotkeys", "快捷键"], ["plugins", "核心插件"], ["skills", "技能"], ["ai", "AI 与模型"]];
 
   async function pick(target: "local" | "vault" | "audio") {
     const p = await openDialog({ directory: true, multiple: false }); if (!p) return;
     if (target === "local") setLocalRoot(p); else if (target === "vault") setVault(p); else setAudio(p);
   }
   async function applyLocal() { try { await invoke("component_set_local_root", { dir: localRoot }); setComponents(await invoke<typeof components>("component_list")); flash(T("已应用本地资源")); } catch (e) { flash(String(e)); } }
-  async function applyVault() { try { const p = await invoke<string>("vault_set", { dir: vault }); flash(T("已切换 vault：") + p); } catch (e) { flash(String(e)); } }
-  function validateEndpoint(ep: string): string | null {
-    const v = ep.trim();
-    if (!v) return "请填写服务端点（例如 https://api.openai.com/v1/chat/completions）";
-    if (!/^https?:\/\//.test(v)) return "端点格式错误：需以 https:// 或 http:// 开头";
-    if (!v.startsWith("https://") && !v.startsWith("http://127.0.0.1") && !v.startsWith("http://localhost")) return "出于安全，远程端点须为 https";
-    return null;
-  }
-  async function saveModel() {
-    const epErr = validateEndpoint(endpoint); if (epErr) { flash(epErr); return; }
-    if (!modelId.trim()) { flash("请选择或填写模型名称"); return; }
-    try {
-      const cfg = await invoke<Record<string, unknown>>("config_load", { sessionId: null });
-      const next = { ...cfg, model: { ...(cfg.model as object), mode: modelMode, endpoint: endpoint.trim(), model_id: modelId.trim() } };
-      await invoke("config_save", { cfg: next, sessionId: null });
-      if (apiKey.trim()) { await invoke("model_key_set", { key: apiKey }); setHasKey(true); setApiKey(""); }
-      flash(T("模型配置已保存"));
-    } catch (e) { flash(String(e)); }
-  }
-  async function testModel() {
-    const epErr = validateEndpoint(endpoint); if (epErr) { setTestResult(epErr); return; }
-    setTestResult(T("测试中…"));
-    try { setTestResult(await invoke<string>("model_test", { endpoint })); } catch (e) { setTestResult(String(e)); }
-  }
-  async function fetchModels() {
-    const epErr = validateEndpoint(endpoint); if (epErr) { flash(epErr); return; }
-    setModelLoading(true);
-    try { const list = await invoke<string[]>("model_list", { endpoint, apiKey: apiKey || null }); setModels(list); if (list.length) flash(`已加载 ${list.length} 个模型`); else flash("未返回模型（请检查 Key/端点）"); }
-    catch (e) { flash(String(e)); } finally { setModelLoading(false); }
-  }
-  async function importSkill() { try { const d = await openDialog({ directory: true, multiple: false }); if (!d) { flash(T("未选择目录（浏览器预览不支持）")); return; } const s = await invoke<SkillInfo>("skill_import", { srcDir: d }); flash(`已导入 ${s.name}`); const list = await invoke<SkillInfo[]>("skill_list"); setSkills(list); } catch (e) { flash(String(e)); } }
-  async function saveSkill() { if (!activeSkill) return; try { await invoke("skill_save", { id: activeSkill.id, content: skillDraft }); flash(T("技能已保存")); const list = await invoke<SkillInfo[]>("skill_list"); setSkills(list); } catch (e) { flash(String(e)); } }
+  async function applyVault() { try { const p = await invoke<string>("vault_set", { dir: vault }); flash(T("已切换笔记存储目录：") + p); } catch (e) { flash(String(e)); } }
 
   function startDrag(e: React.MouseEvent) {
     e.preventDefault();
@@ -576,17 +812,18 @@ function SettingsModal({ open, onClose, theme, changeTheme, flash, viewMode, set
       <div className="settings" style={{ transform: `translate(${pos.x}px, ${pos.y}px)` }} onClick={(e) => e.stopPropagation()}>
         <aside className="settings-nav">
           <div className="settings-title">{T("设置")}</div>
-          {tabs.map(([id, label]) => <button key={id} className={tab === id ? "active" : ""} onClick={() => setTab(id)}>{settingsI18n(label)}</button>)}
+          {tabs.map(([id, label]) => {const Icon=settingIcons[id];return <button aria-current={tab===id?"page":undefined} key={id} className={tab === id ? "active" : ""} onClick={() => setTab(id)}><Icon aria-hidden="true"/>{settingsI18n(label)}</button>})}
         </aside>
-        <section className="settings-content">
-          <div className="settings-head" onMouseDown={startDrag}><h2>{settingsI18n(tabs.find(([id]) => id === tab)?.[1] ?? "")}</h2><button className="icon-btn" onMouseDown={(e)=>e.stopPropagation()} onClick={onClose}>✕</button></div>
+        <section className="settings-content" key={tab}>
+          <div className="settings-head" onMouseDown={startDrag}><h2>{settingsI18n(tabs.find(([id]) => id === tab)?.[1] ?? "")}</h2><button className="icon-btn" onMouseDown={(e)=>e.stopPropagation()} onClick={onClose} aria-label={locale==="en"?"Close":"关闭"}><X/></button></div>
+          {tab==="security" && <RecordingSecurity security={security} blocked={blocked} en={locale==="en"}/>}
           {tab === "about" && (
             <div className="settings-group about-settings">
               <About />
-              <div className="setting-row"><div><div className="setting-title">{T("版本")}</div><div className="muted">CheersAI Note v1.0.0</div></div><button>{T("检查更新")}</button></div>
-              <div className="setting-row"><div><div className="setting-title">{T("自动更新")}</div><div className="muted">{T("关闭后将不会自动更新。")}</div></div><Toggle on={autoUpdate} onChange={setAutoUpdate} /></div>
+              <UpdatePanel updates={updates} en={locale==="en"} blocked={blocked||dirty}/>
+              <div className="setting-row"><div><div className="setting-title">{T("版本")}</div><div className="muted">CheersAI Note v{config.version}</div></div></div>
               <div className="setting-row"><div><div className="setting-title">{T("语言")}</div><div className="muted">{T("更改界面语言。")}</div></div>
-                <select value={locale} onChange={(e) => changeLocale(e.target.value as Locale)}>{LOCALES.map((l) => <option key={l.id} value={l.id}>{locale === "en" ? (l.id === "zh-CN" ? "Chinese (Simplified)" : "English") : l.label}</option>)}</select></div>
+                <select aria-label={T("语言")} value={locale} onChange={(e) => changeLocale(e.target.value as Locale)}>{LOCALES.map((l) => <option key={l.id} value={l.id}>{locale === "en" ? (l.id === "zh-CN" ? "Chinese (Simplified)" : "English") : l.label}</option>)}</select></div>
               <div className="setting-row"><div><div className="setting-title">{T("你的账户")}</div><div className="muted">{loginKind === "authenticated" ? T("已登录") : T("未登录（本地功能不受影响）")}</div></div><button onClick={() => flash(T("在左下角登录按钮处登录"))}>{T("管理")}</button></div>
               <div className="setting-row"><div><div className="setting-title">{T("获取帮助")}</div><div className="muted">{T("查看使用帮助与文档。")}</div></div><button onClick={() => flash(T("帮助文档：见项目 README"))}>{T("打开")}</button></div>
               <div className="setting-row"><div><div className="setting-title">{T("清空缓存")}</div><div className="muted">{T("清理草稿与临时缓存（不影响笔记）。")}</div></div><button onClick={() => void invoke("draft_clear_all").then(() => flash(T("已清理缓存"))).catch(() => flash(T("清理失败")))}>{T("清理")}</button></div>
@@ -600,21 +837,21 @@ function SettingsModal({ open, onClose, theme, changeTheme, flash, viewMode, set
               <FontPicker label={T("界面字体")} value={theme.fontUI} fonts={fonts} onChange={(v) => changeTheme({ fontUI: `"${v}", ${theme.fontUI.split(",").slice(1).join(",") || "sans-serif"}` })} />
               <FontPicker label={T("正文字体")} value={theme.fontBody} fonts={fonts} onChange={(v) => changeTheme({ fontBody: `"${v}", ${theme.fontBody.split(",").slice(1).join(",") || "serif"}` })} />
               <FontPicker label={T("等宽字体")} value={theme.fontMono} fonts={fonts} onChange={(v) => changeTheme({ fontMono: `"${v}", ${theme.fontMono.split(",").slice(1).join(",") || "monospace"}` })} />
-              <label>{T("正文字号")} <input type="number" min={12} max={24} value={theme.fontSize} onChange={(e) => changeTheme({ fontSize: Number(e.target.value) })} /></label>
-              <label>{T("行距")} <input type="number" step={0.05} min={1} max={3} value={theme.lineHeight} onChange={(e) => { let v = Number(e.target.value); if (!isFinite(v)) return; v = Math.max(1, Math.min(3, v)); changeTheme({ lineHeight: v }); }} /></label>
-              <label>{T("内容宽度")} <input type="number" min={520} max={1100} step={20} value={theme.maxWidth} onChange={(e) => changeTheme({ maxWidth: Number(e.target.value) })} /></label>
+              <label>{T("正文字号")} <NumberField min={12} max={24} value={theme.fontSize} onCommit={v=>changeTheme({fontSize:v})}/></label>
+              <label>{T("行距")} <NumberField step={0.05} min={1} max={3} value={theme.lineHeight} onCommit={v=>changeTheme({lineHeight:v})}/></label>
+              <label>{T("内容宽度")} <NumberField min={520} max={1100} step={20} value={theme.maxWidth} onCommit={v=>changeTheme({maxWidth:v})}/></label>
             </div>
           )}
           {tab === "editor" && <div className="settings-group">
-              <label>{T("默认视图")} <select value={viewMode} onChange={(e) => setViewMode(e.target.value as ViewMode)}><option value="source">{T("源码")}</option><option value="split">{T("分栏")}</option><option value="preview">{T("预览")}</option></select></label>
+              <label>{T("默认视图")} <select value={viewMode} onChange={(e) => setViewMode(e.target.value as ViewMode)}><option value="notes">{locale==="en"?"Notes":"清单体"}</option><option value="verbatim">{locale==="en"?"Transcript":"逐字原文"}</option><option value="source">{T("源码")}</option><option value="split">{T("分栏")}</option><option value="preview">{T("预览")}</option></select></label>
               <label>{T("显示行号")} <Toggle on={theme.showLineNumbers} onChange={(v) => changeTheme({ showLineNumbers: v })} /></label>
               <label>{T("自动补全英文字符/括号")} <Toggle on={theme.autoPunctuation} onChange={(v) => changeTheme({ autoPunctuation: v })} /></label>
             </div>}
           {tab === "files" && (
             <div className="settings-group">
-              <label>{T("vault 路径")} <input value={vault} onChange={(e) => setVault(e.target.value)} /></label>
+              <label>{T("笔记存储目录")} <input value={vault} onChange={(e) => setVault(e.target.value)} /></label>
               <div className="row-buttons"><button onClick={() => void pick("vault")}>{T("选择…")}</button><button onClick={() => void applyVault()}>{T("应用（不迁移旧文件）")}</button></div>
-              <label>{T("录音目录")} <input value={audio} placeholder={T("默认 vault/assets")} onChange={(e) => setAudio(e.target.value)} /></label>
+              <label>{T("录音目录")} <input value={audio} placeholder={T("默认：笔记存储目录/assets")} onChange={(e) => setAudio(e.target.value)} /></label>
               <div className="row-buttons"><button onClick={() => void pick("audio")}>{T("选择…")}</button><button onClick={() => void invoke("audio_dir_set", { dir: audio }).then(() => flash(T("录音目录已保存"))).catch((e) => flash(String(e)))}>{T("应用")}</button></div>
               <button onClick={() => void invoke("obsidian_open", { vault: null, file: null }).then(() => flash(T("已尝试调起 Obsidian"))).catch((e) => flash(String(e)))}>{T("在 Obsidian 中打开")}</button>
             </div>
@@ -633,29 +870,8 @@ function SettingsModal({ open, onClose, theme, changeTheme, flash, viewMode, set
               <div className="row-buttons"><button onClick={() => void pick("local")}>{T("选择…")}</button><button onClick={() => void applyLocal()}>{T("应用")}</button><button onClick={() => void invoke<typeof components>("component_list").then(setComponents)}>{T("刷新")}</button></div>
             </div>
           )}
-          {tab === "skills" && (
-            <div className="settings-group skills-layout">
-              <div className="skills-list">
-                {skills.map((s) => <button key={s.id} className={"skill-item" + (activeSkill?.id === s.id ? " active" : "")} onClick={() => { setActiveSkill(s); setSkillDraft(s.content); }}>{skillLabel(s)}<span className="muted"> · {s.source === "builtin" ? T("内置") : T("用户")}</span></button>)}
-              </div>
-              <div className="skills-editor">
-                <textarea value={skillDraft} onChange={(e) => setSkillDraft(e.target.value)} spellCheck={false} />
-                <div className="row-buttons"><button onClick={() => void saveSkill()} disabled={!activeSkill}>{T("保存")}</button><button onClick={() => void importSkill()}>{T("导入技能…")}</button><button onClick={() => activeSkill && setSkillDraft(activeSkill.content)}>{T("还原")}</button></div>
-              </div>
-            </div>
-          )}
-          {tab === "ai" && (
-            <div className="settings-group">
-              <label>{T("模型来源")} <select value={modelMode} onChange={(e) => setModelMode(e.target.value as typeof modelMode)}><option value="online">{T("在线大模型")}</option><option value="rules">{T("本地规则")}</option><option value="local">{T("本地大模型（可选安装）")}</option></select></label>
-              <label>{T("服务端点")} <input value={endpoint} placeholder="https://api.openai.com/v1/chat/completions" onChange={(e) => setEndpoint(e.target.value)} /></label>
-              <label>{T("模型名")} <input list="model-options" value={modelId} placeholder={T("点右侧刷新从服务器加载")} onChange={(e) => setModelId(e.target.value)} /></label>
-              <datalist id="model-options">{models.map((m) => <option key={m} value={m} />)}</datalist>
-              <label>API Key <input type="password" value={apiKey} placeholder={hasKey ? T("已保存（系统钥匙串）") : T("存入系统钥匙串")} onChange={(e) => setApiKey(e.target.value)} /></label>
-              <div className="row-buttons"><button onClick={() => void saveModel()}>{T("保存配置")}</button><button onClick={() => void testModel()}>{T("测试连通性")}</button><button onClick={() => void fetchModels()} disabled={modelLoading}>{modelLoading ? T("加载中…") : T("刷新模型列表")}</button></div>
-              {testResult && <p className="hint">{testResult}</p>}
-              <p className="muted">{T("在线模型调用前必经 Vault 脱敏；未配置 Vault 会自动降级为本地规则引擎。")}</p>
-            </div>
-          )}
+          {tab==="skills" && <AgentSkills en={locale==="en"}/>}
+          {tab==="ai" && <><ModelPanel en={locale==="en"}/><LibrarySettings state={sources}/></>}
         </section>
       </div>
     </div>

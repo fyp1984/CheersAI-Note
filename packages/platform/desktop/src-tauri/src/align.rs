@@ -41,7 +41,8 @@ impl Worker {
         let mut child = Command::new(python)
             .arg("-I")
             .arg("-B")
-            .arg(root.parent().ok_or(())?.join("scripts/align_worker.py"))
+            .arg("-c")
+            .arg(include_str!("../../../../../scripts/align_worker.py"))
             .arg(root.join("alignment-zh"))
             .env("HF_HUB_OFFLINE", "1")
             .env("TRANSFORMERS_OFFLINE", "1")
@@ -75,8 +76,13 @@ impl Worker {
         serde_json::from_str(&line).map_err(|_| ())
     }
 }
-pub fn queue(root: PathBuf, clips: Arc<Clips>, events: Channel<CaptureEvent>) -> SyncSender<Job> {
+pub fn queue(
+    root: PathBuf,
+    clips: Arc<Clips>,
+    events: Channel<CaptureEvent>,
+) -> (SyncSender<Job>, mpsc::Receiver<()>) {
     let (tx, rx) = mpsc::sync_channel::<Job>(16);
+    let (done, finished) = mpsc::channel();
     thread::spawn(move || {
         let mut worker = None;
         for job in rx {
@@ -109,8 +115,9 @@ pub fn queue(root: PathBuf, clips: Arc<Clips>, events: Channel<CaptureEvent>) ->
                 }
             }
         }
+        let _ = done.send(());
     });
-    tx
+    (tx, finished)
 }
 
 #[cfg(test)]

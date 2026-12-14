@@ -50,6 +50,8 @@ jobs:
         run: pnpm -C packages/platform/desktop run build
 
   desktop-check:
+    env:
+      PYTHONUTF8: "1"
     name: desktop cargo check (${{ matrix.os }})
     strategy:
       matrix:

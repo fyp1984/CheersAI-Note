@@ -40,3 +40,5 @@ models/**
 /alignment-runtime/
 /.alignment-env/
 /.alignment-tools/
+
+/scripts/__pycache__/

@@ -5,6 +5,7 @@ import ErrorBoundary from "./ErrorBoundary";
 import { installDevMock } from "./devmock";
 installDevMock();
 import "./styles.css";
+import "./desktop.css";
 
 const rootElement = document.getElementById("root");
 if (!rootElement) {

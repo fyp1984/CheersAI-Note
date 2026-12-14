@@ -49,8 +49,8 @@ impl SkillRegistry {
         let mut skills = Vec::new();
         for id in ["yitang-checklist-notes", "better-notes"] {
             let path = dir.join(id).join("skill.yaml");
-            let text = std::fs::read_to_string(&path)
-                .map_err(|_| format!("缺少预置 Skill：{id}"))?;
+            let text =
+                std::fs::read_to_string(&path).map_err(|_| format!("缺少预置 Skill：{id}"))?;
             skills.push(parse(&text));
         }
         Ok(Self { skills })
@@ -122,7 +122,10 @@ mod tests {
         assert!(registry.get("yitang-checklist-notes").is_some());
         assert!(registry.get("better-notes").is_some());
         assert!(registry.validate().is_ok());
-        assert!(registry.all().iter().all(|s| !s.requires_outbound && s.default_enabled));
+        assert!(registry
+            .all()
+            .iter()
+            .all(|s| !s.requires_outbound && s.default_enabled));
     }
 
     #[test]

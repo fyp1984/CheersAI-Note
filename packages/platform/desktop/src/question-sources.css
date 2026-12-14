@@ -1,0 +1,25 @@
+.source-picker,.library-settings {display:flex;flex-direction:column;gap:9px;margin:0 0 16px;font-size:13px;line-height:1.5;overflow-wrap:anywhere}
+.source-picker fieldset {margin:0;min-width:0;border:var(--hairline);background:var(--bg);padding:10px;border-radius:10px;display:flex;flex-direction:column;gap:9px}
+.source-picker :is(button,textarea),.library-settings button,.question-card .evidence {font-size:12px;line-height:1.45}
+.source-picker button,.library-settings button {min-height:30px;display:inline-flex;align-items:center;justify-content:center;gap:5px;padding:5px 9px}
+.source-picker .source-toggle {font-weight:600;font-size:13px;justify-content:flex-start}
+.source-toggle span {margin-left:auto}
+.source-picker textarea {width:100%;background:var(--surface);color:var(--text);border:var(--hairline);border-radius:8px;padding:8px;resize:vertical;min-height:80px}
+.source-picker label {display:flex;align-items:flex-start;gap:6px}
+.source-picker input {margin:3px 0;flex:none}
+.source-top,.library-row {display:flex;gap:6px;align-items:center;justify-content:space-between}
+.source-top button:only-child,.library-settings>button {align-self:flex-start}
+.source-picker :is(small,p),.library-row small {margin:0;font-size:12px;color:var(--muted)}
+.source-picker [role=alert],.library-settings [role=alert] {color:var(--danger)}
+.library-row span {min-width:0;overflow-wrap:anywhere}
+.library-row small,.source-hit strong {display:block}
+.library-settings {padding:16px 0;border-top:var(--hairline);margin-top:18px}
+.source-hit {border-top:var(--hairline);padding-top:8px;max-height:160px;overflow:auto}
+.question-card .evidence {border-top:var(--hairline);padding:8px 6px;color:var(--muted);overflow-wrap:anywhere}
+.evidence summary {cursor:pointer;color:var(--accent)}
+.evidence p {margin:8px 0 0;white-space:pre-wrap}
+.voice-side .question-card{position:relative}
+.voice-side .question-card button:first-child{padding-right:57px;min-height:42px}
+.voice-side .question-card>button:nth-child(2),.voice-side .question-card>button:nth-child(3){position:absolute;top:5px;width:26px;height:26px;padding:0;font-size:17px;line-height:1;border-radius:6px;right:31px;color:var(--accent)}
+.voice-side .question-card>button:nth-child(3){right:3px;color:var(--muted)}
+.voice-side .question-card>button:nth-child(3):hover{color:var(--danger,#b42318)}

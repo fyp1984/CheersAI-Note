@@ -29,10 +29,10 @@ pub mod knowledge;
 pub mod live_doc;
 pub mod model;
 pub mod question;
-pub mod skill;
-pub mod summary;
 pub mod sensitivity;
 pub mod session;
+pub mod skill;
+pub mod summary;
 pub mod types;
 
 /// 语义化版本（取自 Cargo.toml）。
