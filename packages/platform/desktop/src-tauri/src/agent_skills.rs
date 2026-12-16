@@ -342,7 +342,10 @@ mod tests {
         let raw = r#"{"notes":{"active":"better-notes","entries":[{"id":"better-notes","name":"自定义","prompt":"保留原话"}]}}"#;
         fs::write(&path, raw).unwrap();
         let store = load(dir.path()).unwrap();
-        assert_eq!(current(&store, "notes").unwrap(), ("topic-notes".into(), "保留原话".into()));
+        assert_eq!(
+            current(&store, "notes").unwrap(),
+            ("topic-notes".into(), "保留原话".into())
+        );
         assert_eq!(store["notes"].entries[0].text.name, "自定义");
         assert_eq!(fs::read_to_string(path).unwrap(), raw);
         assert!(builtin("notes", "better-notes").is_none());

@@ -358,7 +358,11 @@ pub fn note_rename(
     let root = ensure_vault(&app)?;
     let src = tree_path(&root, &rel)?;
     if let Some(preview) = archive {
-        if rel.contains(':') || rel.split('/').any(|part| part.eq_ignore_ascii_case("assets")) {
+        if rel.contains(':')
+            || rel
+                .split('/')
+                .any(|part| part.eq_ignore_ascii_case("assets"))
+        {
             return Err("非法路径".into());
         }
         let dst = archive_destination(&root, &src, &new_name, &preview)?;
