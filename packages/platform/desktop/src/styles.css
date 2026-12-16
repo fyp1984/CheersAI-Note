@@ -325,3 +325,9 @@ button:disabled { opacity: .5; cursor: default; }
 .toolbar { flex:none; min-height:42px; height:auto; flex-wrap:wrap; padding-block:4px; }
 .toolbar button { white-space:nowrap; }
 @media(max-width:1100px){.toolbar button,.view-toggle button { padding-inline:7px; } .toolbar {gap:4px;} }
+
+.first-steps { padding: 6px 10px; border-bottom: 1px solid var(--border); max-height: 36%; overflow: auto; flex-shrink: 0; }
+.first-steps button { display:block; width:100%; background:none; border:0; color:var(--accent); text-align:left; padding:4px; font:inherit; font-size:13px; cursor:pointer; }
+.first-steps p, .setup-hint { margin:4px; line-height:1.55; font-size:12px; overflow-wrap:anywhere; white-space:pre-line; }
+.first-steps + .filetree { min-height:0; flex:1; }
+.first-steps [role=alert], .setup-error { color: var(--danger, #c24136); }

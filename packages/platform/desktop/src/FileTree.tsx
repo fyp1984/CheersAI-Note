@@ -1,5 +1,5 @@
 // 文件树（对标 Obsidian）：多级树、拖拽移动文件与目录、内联新建/重命名、完整右键菜单、清理失效。
-import { FilePlus, FolderPlus, ListTree, FoldVertical, Brush, X, FileText, Folder, FolderOpen, LogIn, Settings, Search } from "lucide-react";
+import { FilePlus, FolderPlus, ListTree, FoldVertical, Brush, X, FileText, Folder, FolderOpen, LogIn, CircleUserRound, Settings, Search } from "lucide-react";
 import "./navigation.css";
 import { useLayoutEffect, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -19,6 +19,7 @@ type Props = {
   onSettings?: () => void;
   onLogin?: () => void;
   loggedIn?: boolean;
+  accountName?: string;
 };
 
 const fileErrors: Record<string, string> = {
@@ -50,7 +51,7 @@ const fileErrors: Record<string, string> = {
   "无法打开": "Could not open the file",
 };
 
-export default function FileTree({ tree, activeRel, onOpen, onChanged, onPathChange, blocked, dirty, flash, onClose, onSettings, onLogin }: Props) {
+export default function FileTree({ tree, activeRel, onOpen, onChanged, onPathChange, blocked, dirty, flash, onClose, onSettings, onLogin, loggedIn, accountName }: Props) {
   const [query,setQuery]=useState("");
   const { tr, locale } = useI18n();
   const en = locale === "en";
@@ -345,7 +346,7 @@ export default function FileTree({ tree, activeRel, onOpen, onChanged, onPathCha
       {/* 底部工具条：登录 / 设置 / 排序（避免与浮动按钮重叠） */}
       <div className="filetree-bottom">
         {onLogin && (
-          <button className="ft-icon" title={tr("登录")} aria-label={tr("登录")} onClick={onLogin}><LogIn aria-hidden="true"/></button>
+          <button className="ft-icon" title={loggedIn?accountName||tr("你的账户"):tr("登录")} aria-label={tr(loggedIn?"你的账户":"登录")} onClick={onLogin}>{loggedIn?(accountName?.trim()?<span className="account-monogram" aria-hidden="true">{Array.from(accountName.trim())[0].toUpperCase()}</span>:<CircleUserRound aria-hidden="true"/>):<LogIn aria-hidden="true"/>}</button>
         )}
         {onSettings && (
           <button className="ft-icon" title={tr("设置")} aria-label={tr("设置")} onClick={onSettings}><Settings aria-hidden="true"/></button>

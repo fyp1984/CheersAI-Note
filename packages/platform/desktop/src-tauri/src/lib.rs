@@ -119,6 +119,7 @@ pub fn run() {
             app.manage(state);
             Ok(())
         })
+        .manage(login::Auth::default())
         .manage(privacy::PrivacyState::default())
         .manage(replay::ReplayState::default())
         .manage(capture::CaptureState::default())
@@ -149,7 +150,6 @@ pub fn run() {
             settings::model_install_capability,
             settings::model_route,
             settings::model_key_set,
-            settings::model_key_has,
             settings::model_test,
             settings::list_fonts,
             settings::vault_add_sensitive_term,
@@ -161,6 +161,7 @@ pub fn run() {
             settings::question_list_add_model,
             settings::question_list_add_manual,
             notes::vault_path,
+            notes::check_storage,
             notes::vault_set,
             notes::note_tree,
             notes::note_new,
@@ -190,12 +191,12 @@ pub fn run() {
             export::export_html,
             export::export_word,
             export::export_pdf,
-            login::login_server_get,
-            login::login_server_set,
             login::login_state,
-            login::login_wechat_qr,
-            login::login_wechat_poll,
+            login::login_start,
+            login::login_cancel,
             login::login_logout,
+            login::login_profile,
+            login::login_update,
             references::reference_preview,
             reference_store::reference_config,
             ai::ai_generate_questions,

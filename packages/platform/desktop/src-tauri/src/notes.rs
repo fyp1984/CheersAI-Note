@@ -24,33 +24,67 @@ fn config_path(app: &AppHandle) -> PathBuf {
     base.join("vault-path")
 }
 
-fn default_vault() -> PathBuf {
-    dirs_home()
-        .map(|h| h.join("Documents/CheersAI Note"))
-        .unwrap_or_else(|| PathBuf::from("."))
-}
-
-fn dirs_home() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from)
-}
-
-fn vault(app: &AppHandle) -> PathBuf {
+fn vault(app: &AppHandle) -> Result<PathBuf, String> {
     #[cfg(feature = "replay-uat")]
     if super::replay_uat::enabled() {
-        return super::replay_uat::root().to_owned();
+        return Ok(super::replay_uat::root().to_owned());
     }
-    if let Ok(s) = fs::read_to_string(config_path(app)) {
-        let p = PathBuf::from(s.trim());
-        if !s.trim().is_empty() {
-            return p;
+    if let Some(p) = configured_path(&config_path(app))? {
+        if !p.is_dir() {
+            return Err("笔记目录不可用，请连接磁盘或在设置 → 文件与链接重新选择目录".into());
         }
+        return Ok(p);
     }
-    default_vault()
+    app.path()
+        .document_dir()
+        .map(|p| p.join("CheersAI Note"))
+        .map_err(|_| "无法定位文档目录，请在文件与链接中选择笔记目录".into())
+}
+
+fn configured_path(file: &Path) -> Result<Option<PathBuf>, String> {
+    match fs::read_to_string(file) {
+        Ok(v) if v.trim().is_empty() => Ok(None),
+        Ok(v) if Path::new(v.trim()).is_absolute() => Ok(Some(PathBuf::from(v.trim()))),
+        Ok(_) => Err("请重新选择绝对路径".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err("无法读取目录配置，请检查应用数据权限".into()),
+    }
+}
+
+fn writable(p: &Path) -> Result<(), String> {
+    use std::io::Write;
+    if !p.is_absolute() || !p.is_dir() {
+        return Err(format!("请选择存在的完整文件夹路径：{}", p.display()));
+    }
+    fs::read_dir(p).map_err(|_| format!("请授予读取权限：{}", p.display()))?;
+    let probe = p.join(format!(".note-check-{}", uuid::Uuid::new_v4()));
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+        .map_err(|_| format!("无法创建文件，请检查写入权限或更换目录：{}", p.display()))?;
+    let result = f.write_all(b"ok").and_then(|_| f.sync_all());
+    drop(f);
+    let ok = result.is_ok() && fs::read(&probe).is_ok_and(|v| v == b"ok");
+    fs::remove_file(&probe).map_err(|_| format!("请检查删除权限：{}", probe.display()))?;
+    if !ok {
+        return Err("目录读写测试失败，请检查磁盘空间和权限".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn check_storage(app: AppHandle) -> Result<[String; 2], String> {
+    let root = ensure_vault(&app)?;
+    writable(&root)?;
+    let audio = audio_target_dir(&app)?;
+    Ok([root.display().to_string(), audio.display().to_string()])
 }
 
 fn ensure_vault(app: &AppHandle) -> Result<PathBuf, String> {
-    let v = vault(app);
-    fs::create_dir_all(v.join("assets")).map_err(|_| "无法创建 vault".to_string())?;
+    let v = vault(app)?;
+    fs::create_dir_all(v.join("assets"))
+        .map_err(|_| "无法创建笔记目录，请在设置 → 文件与链接选择可写文件夹".to_string())?;
     Ok(v)
 }
 
@@ -131,15 +165,22 @@ pub fn vault_path(app: AppHandle) -> Result<String, String> {
 #[tauri::command]
 pub fn vault_set(app: AppHandle, dir: String) -> Result<String, String> {
     let p = PathBuf::from(dir.trim());
-    if !p.is_dir() {
-        return Err("目录不存在".into());
+    writable(&p)?;
+    if configured_path(&audio_dir_file(&app))?.is_none() {
+        let audio = p.join("assets/recordings");
+        fs::create_dir_all(&audio).map_err(|_| "无法创建默认录音目录")?;
+        writable(&audio)?;
+    } else {
+        fs::create_dir_all(p.join("assets")).map_err(|_| "无法创建 assets")?;
     }
-    fs::create_dir_all(p.join("assets")).map_err(|_| "无法创建 assets".to_string())?;
     let cfg = config_path(&app);
     if let Some(parent) = cfg.parent() {
         fs::create_dir_all(parent).ok();
     }
-    fs::write(&cfg, p.display().to_string()).map_err(|_| "无法保存 vault 路径".to_string())?;
+    let tmp = cfg.with_extension(uuid::Uuid::new_v4().to_string());
+    fs::write(&tmp, p.display().to_string())
+        .and_then(|_| fs::rename(&tmp, &cfg))
+        .map_err(|_| "无法保存笔记路径".to_string())?;
     Ok(p.display().to_string())
 }
 
@@ -749,8 +790,10 @@ pub fn audio_dir_get(app: AppHandle) -> Option<String> {
 #[tauri::command]
 pub fn audio_dir_set(app: AppHandle, dir: String) -> Result<(), String> {
     let p = PathBuf::from(dir.trim());
-    if !dir.trim().is_empty() && !p.exists() {
-        return Err("目录不存在".into());
+    if dir.trim().is_empty() {
+        default_audio(&app)?;
+    } else {
+        writable(&p)?;
     }
     let f = audio_dir_file(&app);
     if let Some(parent) = f.parent() {
@@ -786,18 +829,33 @@ pub fn locale_set(app: AppHandle, locale: String) -> Result<(), String> {
 }
 
 /// 解析录音落盘目录：优先用户配置，否则 vault/assets/recordings。
-pub fn audio_target_dir(app: &AppHandle) -> PathBuf {
-    if let Some(d) = fs::read_to_string(audio_dir_file(app))
-        .ok()
-        .map(|x| x.trim().to_string())
-        .filter(|x| !x.is_empty())
-    {
-        let p = PathBuf::from(d);
-        return p;
+pub fn audio_target_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    if let Some(p) = configured_path(&audio_dir_file(app))? {
+        writable(&p)?;
+        return Ok(p);
     }
-    let v = vault(app).join("assets").join("recordings");
-    let _ = fs::create_dir_all(&v);
-    v
+    default_audio(app)
+}
+fn default_audio(app: &AppHandle) -> Result<PathBuf, String> {
+    let p = ensure_vault(app)?.join("assets/recordings");
+    fs::create_dir_all(&p).map_err(|_| "无法创建录音目录，请在文件与链接中重新选择")?;
+    writable(&p)?;
+    Ok(p)
+}
+
+#[test]
+fn storage_probe_preserves_files_and_rejects_invalid_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    let file = p.join("笔记.md");
+    fs::write(&file, "keep").unwrap();
+    writable(p).unwrap();
+    assert_eq!(fs::read_dir(p).unwrap().count(), 1);
+    assert_eq!(fs::read_to_string(&file).unwrap(), "keep");
+    for bad in [&file, p.join("missing").as_path(), Path::new(".")] {
+        assert!(writable(bad).is_err());
+    }
+    assert!(configured_path(&file).is_err());
 }
 
 #[cfg(test)]

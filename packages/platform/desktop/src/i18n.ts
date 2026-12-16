@@ -281,7 +281,6 @@ const zhToEn: Record<string, string> = {
   "确认登录": "Confirm sign-in",
   "请用微信扫码": "Scan the QR code with WeChat",
   "等待确认": "Waiting for confirmation",
-  "GitHub、手机号：后续支持": "GitHub / phone: coming later",
 
   // 文件树
   "新建文件夹": "New folder",

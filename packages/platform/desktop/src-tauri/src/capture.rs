@@ -98,7 +98,7 @@ pub async fn start_capture(
     let stop = Arc::new(AtomicBool::new(false));
     let signal = stop.clone();
     let (ready, result) = mpsc::sync_channel(1);
-    let audio_dir = crate::notes::audio_target_dir(&app);
+    let audio_dir = crate::notes::audio_target_dir(&app)?;
     let clips = Arc::new(Clips::new_in(audio_dir)?);
     let archive = clips.clone();
     let (control, commands) = mpsc::channel();

@@ -1,3 +1,5 @@
+import {FirstSteps} from "./FirstSteps";
+import {LoginPanel,type Account} from "./LoginPanel";
 import {AiLedger} from "./AiLedger";
 import {AgentSkills} from "./AgentSkills";
 import {PolicyPreview} from "./PolicyPreview";
@@ -112,11 +114,20 @@ export default function App() {
   const [locale, setLocale] = useState<Locale>("zh-CN");
   const [showPalette, setShowPalette] = useState(false);
   const [toast, setToast] = useState("");
+  const [storageRevision, setStorageRevision] = useState(0);
   const [showLogin, setShowLogin] = useState(false);
   const [showPrivacy, setShowPrivacy] = useState(false);
   const [showAbout, setShowAbout] = useState(false);
-  const [loginState, setLoginState] = useState<{ kind: string; qr_content?: string | null }>({ kind: "anonymous" });
-  const [serverUrl, setServerUrl] = useState("");
+  const [loginState,setLoginState]=useState<Account>({kind:"anonymous"});
+  useEffect(()=>{
+    let current=true;
+    let denied=false;
+    const sync=()=>{if(denied)return;void invoke<Account>("login_state").then(state=>{if(current&&state)setLoginState(state)}).catch(e=>{if(String(e)==="KEYCHAIN")denied=true;if(current)setLoginState(prev=>prev.expires_at&&prev.expires_at<=Date.now()/1000?{kind:"anonymous"}:prev);});};
+    sync();
+    const timer=setInterval(sync,60000);
+    return ()=>{current=false;clearInterval(timer);};
+  },[loginState.kind]);
+
   const [menuOpen, setMenuOpen] = useState<string | null>(null);
   const [askNew, setAskNew] = useState(false);
   const [busy, setBusy] = useState("");
@@ -574,6 +585,10 @@ export default function App() {
       <main className="main">
         {sidebarOpen && (
           <aside className="sidebar" id="note-library" style={{width:effectiveWidth}}>
+            <FirstSteps en={locale==="en"} signedIn={loginState.kind==="authenticated"} revision={storageRevision}
+              files={()=>{setSettingsTab("files");setShowSettings(true);}}
+              plugins={()=>{setSettingsTab("plugins");setShowSettings(true);}}
+              login={()=>setShowLogin(true)}/>
             <FileTree
               dirty={dirty}
               blocked={recording.state!=="idle"?(locale==="en"?"Stop recording first.":"请先停止录音。"):
@@ -595,8 +610,8 @@ export default function App() {
               onOpen={(rel) => void openNote(rel)} onChanged={() => void refresh()} flash={flash}
               onClose={() => setSidebarOpen(false)}
               onSettings={() => setShowSettings(true)}
-              onLogin={() => { setShowLogin(true); void invoke<{ kind: string }>("login_state").then(setLoginState).catch(() => undefined); void invoke<string>("login_server_get").then(v=>setServerUrl(v??"")).catch(() => undefined); }}
-              loggedIn={loginState.kind === "authenticated"}
+              onLogin={()=>setShowLogin(true)}
+              loggedIn={loginState.kind === "authenticated"} accountName={loginState.display_name??undefined}
             />
             <div className="sidebar-resizer" role="separator" tabIndex={0} aria-orientation="vertical"
               aria-label={locale==="en"?"Library width":"文件栏宽度"} aria-controls="note-library" aria-valuemin={200} aria-valuemax={sidebarMax} aria-valuenow={effectiveWidth}
@@ -674,7 +689,10 @@ export default function App() {
             <button className="primary" onClick={()=>void exportVoice()}>{locale==="en"?"Save WAV copy":"保存 WAV 副本"}</button></div>
         </div>
       </div>}
-      <SettingsModal updates={updates} dirty={dirty||sources.dirty||!!busy} sources={sources} security={security} blocked={recording.state!=="idle"||!!pending||savingAudio||timeline.loading||timeline.working||exporting} open={showSettings} onClose={() => setShowSettings(false)} theme={theme} changeTheme={changeTheme} flash={flash} viewMode={viewMode} setViewMode={setViewMode} initialTab={settingsTab} locale={locale} changeLocale={changeLocale} />
+      <SettingsModal storageChanged={reset=>{
+        setStorageRevision(v=>v+1);
+        if(reset){setActiveRel(null);setAbsPath("");setDirty(false);setContent(MEETING_TEMPLATE);contentRef.current=MEETING_TEMPLATE;void refresh();}
+      }} account={loginState} onManage={()=>{setShowSettings(false);setShowLogin(true);}} updates={updates} dirty={dirty||sources.dirty||!!busy} sources={sources} security={security} blocked={recording.state!=="idle"||!!pending||savingAudio||timeline.loading||timeline.working||exporting} open={showSettings} onClose={() => setShowSettings(false)} theme={theme} changeTheme={changeTheme} flash={flash} viewMode={viewMode} setViewMode={setViewMode} initialTab={settingsTab} locale={locale} changeLocale={changeLocale} />
 
       {showAbout && (
         <div className="modal" onClick={() => setShowAbout(false)}>
@@ -688,17 +706,7 @@ export default function App() {
         </div>
       )}
 
-      {showLogin && (
-        <div className="modal" onClick={() => setShowLogin(false)}>
-          <div className="modal-box" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-head"><h2>{T("登录")}</h2><button className="icon-btn" onClick={() => setShowLogin(false)} aria-label={locale==="en"?"Close":"关闭"}><X/></button></div>
-            <p className="muted">{T("不登录也能使用全部本地功能。")}</p>
-            <fieldset><legend>{T("服务端地址")}</legend><label>{T("地址")} <input value={serverUrl} placeholder="https://your-server" onChange={(e) => setServerUrl(e.target.value)} /></label><button onClick={() => void invoke("login_server_set", { url: serverUrl }).then(() => flash("已保存")).catch((e) => flash(String(e)))}>{T("保存")}</button></fieldset>
-            <fieldset><legend>{T("微信扫码登录")}</legend><button onClick={() => void invoke<string>("login_wechat_qr").then((qr) => { setLoginState({ kind: "qr_pending", qr_content: qr }); flash(T("请用微信扫码")); }).catch((e) => flash(String(e)))}>{T("获取二维码")}</button>{loginState.qr_content && <div className="qr-box">{loginState.qr_content}</div>}<button onClick={() => void invoke<{ kind: string }>("login_wechat_poll").then((st) => { setLoginState(st); flash(st.kind === "authenticated" ? T("已登录") : T("等待确认")); }).catch((e) => flash(String(e)))}>{T("确认登录")}</button></fieldset>
-            <p className="muted">{T("GitHub、手机号：后续支持")}</p>
-          </div>
-        </div>
-      )}
+      {showLogin && <LoginPanel en={locale==="en"} onState={setLoginState} onClose={()=>setShowLogin(false)}/>}
 
       {showPrivacy && (
         <div className="modal" onClick={() => setShowPrivacy(false)}>
@@ -748,8 +756,9 @@ function FontPicker({ label, value, fonts, onChange }: { label: string; value: s
 }
 
 type SettingsTab="security" | "about" | "appearance" | "editor" | "files" | "hotkeys" | "plugins" | "skills" | "ai";
-function SettingsModal({ updates,dirty,sources,security,blocked,open, onClose, theme, changeTheme, flash, viewMode, setViewMode, initialTab, locale, changeLocale }: SecurityProps & {
-  updates:Updates;dirty:boolean;
+function SettingsModal({ storageChanged,account,onManage,updates,dirty,sources,security,blocked,open, onClose, theme, changeTheme, flash, viewMode, setViewMode, initialTab, locale, changeLocale }: SecurityProps & {
+  account:Account;onManage:()=>void;updates:Updates;dirty:boolean;
+  storageChanged:(reset:boolean)=>void;
   sources:ReturnType<typeof useSources>;
   open: boolean; onClose: () => void; theme: Theme; changeTheme: (p: Partial<Theme>) => void; flash: (m: string) => void; viewMode: ViewMode; setViewMode: (m: ViewMode) => void; initialTab?: SettingsTab; locale: Locale; changeLocale: (l: Locale) => void;
 }) {
@@ -757,11 +766,36 @@ function SettingsModal({ updates,dirty,sources,security,blocked,open, onClose, t
   const tab=selectedTab??initialTab??"appearance";
   useEffect(()=>{if(!open)setTab(undefined);},[open]);
   const [components, setComponents] = useState<{ id: string; label: string; installed: boolean; reason: string | null }[]>([]);
+  const [result,setResult]=useState("");
+  const [problem,setProblem]=useState("");
+  const [checking,setChecking]=useState(false);
+  const en=locale==="en";
+  async function runCheck(change?: "vault"|"audio"|"local") {
+    setProblem("");setResult("");setChecking(true);
+    try {
+      if(change==="local"){
+        setComponents(await invoke<typeof components>("component_set_local_root",{dir:localRoot}));
+        setResult(en?"Resource preference saved. Check each component below.":"资源路径已保存，请核对各组件状态。");
+        return;
+      }
+      if(change==="vault") {
+        if(dirty||blocked) throw Error(en?"Save your work and stop recording first.":"请先保存修改并结束录音或当前任务。");
+        setVault(await invoke<string>("vault_set",{dir:vault}));
+        storageChanged(true);
+      }
+      if(change==="audio") await invoke("audio_dir_set",{dir:audio});
+      const [notes,clips]=await invoke<string[]>("check_storage");
+      storageChanged(false);
+      setResult((en?"Saved folders passed read/write checks":"当前生效目录读写正常")+"\n"+notes+"\n"+clips);
+    } catch(e){setProblem(String(e));}
+    finally{setChecking(false);}
+  }
+  useEffect(()=>{setResult("");setProblem("");},[open,tab]);
   const [localRoot, setLocalRoot] = useState("");
   const [vault, setVault] = useState("");
   const [audio, setAudio] = useState("");
   const [fonts, setFonts] = useState<string[]>([]);
-  const [loginKind, setLoginKind] = useState("anonymous");
+
   const [pos, setPos] = useState({ x: 0, y: 0 });
   const i18n = useI18n();
   const T = (zh: string) => i18n.tr(zh);
@@ -783,11 +817,11 @@ function SettingsModal({ updates,dirty,sources,security,blocked,open, onClose, t
     if (tab === "plugins" || tab === "files") {
       void invoke<typeof components>("component_list").then(setComponents).catch(() => undefined);
       void invoke<string | null>("component_local_root").then((v) => setLocalRoot(v ?? "")).catch(() => undefined);
-      void invoke<string>("vault_path").then(setVault).catch(() => undefined);
+      void invoke<string>("vault_path").then(setVault).catch(e => setProblem(String(e)));
       void invoke<string | null>("audio_dir_get").then((v) => setAudio(v ?? "")).catch(() => undefined);
     }
     if (tab === "appearance") { void invoke<string[]>("list_fonts").then(v=>setFonts(v??[])).catch(() => setFonts([])); }
-    if (tab === "about") { void invoke<{ kind: string }>("login_state").then((s) => setLoginKind(s.kind)).catch(() => undefined); }
+
   }, [open, tab]);
 
   if (!open) return null;
@@ -797,9 +831,6 @@ function SettingsModal({ updates,dirty,sources,security,blocked,open, onClose, t
     const p = await openDialog({ directory: true, multiple: false }); if (!p) return;
     if (target === "local") setLocalRoot(p); else if (target === "vault") setVault(p); else setAudio(p);
   }
-  async function applyLocal() { try { await invoke("component_set_local_root", { dir: localRoot }); setComponents(await invoke<typeof components>("component_list")); flash(T("已应用本地资源")); } catch (e) { flash(String(e)); } }
-  async function applyVault() { try { const p = await invoke<string>("vault_set", { dir: vault }); flash(T("已切换笔记存储目录：") + p); } catch (e) { flash(String(e)); } }
-
   function startDrag(e: React.MouseEvent) {
     e.preventDefault();
     const sx = e.clientX - pos.x, sy = e.clientY - pos.y;
@@ -816,6 +847,9 @@ function SettingsModal({ updates,dirty,sources,security,blocked,open, onClose, t
         </aside>
         <section className="settings-content" key={tab}>
           <div className="settings-head" onMouseDown={startDrag}><h2>{settingsI18n(tabs.find(([id]) => id === tab)?.[1] ?? "")}</h2><button className="icon-btn" onMouseDown={(e)=>e.stopPropagation()} onClick={onClose} aria-label={locale==="en"?"Close":"关闭"}><X/></button></div>
+          {(tab==="files"||tab==="plugins") && <div className="setup-hint" role="status">
+            {checking?(en?"Checking…":"检查中…"):problem?<span className="setup-error">{problem}</span>:result}
+          </div>}
           {tab==="security" && <RecordingSecurity security={security} blocked={blocked} en={locale==="en"}/>}
           {tab === "about" && (
             <div className="settings-group about-settings">
@@ -824,7 +858,7 @@ function SettingsModal({ updates,dirty,sources,security,blocked,open, onClose, t
               <div className="setting-row"><div><div className="setting-title">{T("版本")}</div><div className="muted">CheersAI Note v{config.version}</div></div></div>
               <div className="setting-row"><div><div className="setting-title">{T("语言")}</div><div className="muted">{T("更改界面语言。")}</div></div>
                 <select aria-label={T("语言")} value={locale} onChange={(e) => changeLocale(e.target.value as Locale)}>{LOCALES.map((l) => <option key={l.id} value={l.id}>{locale === "en" ? (l.id === "zh-CN" ? "Chinese (Simplified)" : "English") : l.label}</option>)}</select></div>
-              <div className="setting-row"><div><div className="setting-title">{T("你的账户")}</div><div className="muted">{loginKind === "authenticated" ? T("已登录") : T("未登录（本地功能不受影响）")}</div></div><button onClick={() => flash(T("在左下角登录按钮处登录"))}>{T("管理")}</button></div>
+              <div className="setting-row"><div><div className="setting-title">{T("你的账户")}</div><div className="muted">{account.kind === "authenticated" ? (account.display_name || T("已登录")) : T("未登录（本地功能不受影响）")}</div></div><button onClick={onManage}>{T("管理")}</button></div>
               <div className="setting-row"><div><div className="setting-title">{T("获取帮助")}</div><div className="muted">{T("查看使用帮助与文档。")}</div></div><button onClick={() => flash(T("帮助文档：见项目 README"))}>{T("打开")}</button></div>
               <div className="setting-row"><div><div className="setting-title">{T("清空缓存")}</div><div className="muted">{T("清理草稿与临时缓存（不影响笔记）。")}</div></div><button onClick={() => void invoke("draft_clear_all").then(() => flash(T("已清理缓存"))).catch(() => flash(T("清理失败")))}>{T("清理")}</button></div>
             </div>
@@ -849,10 +883,13 @@ function SettingsModal({ updates,dirty,sources,security,blocked,open, onClose, t
             </div>}
           {tab === "files" && (
             <div className="settings-group">
+              <p className="setup-hint">{en?"Defaults to Documents/CheersAI Note. Choose a writable folder. Switching does not move files.":"默认使用系统文档下的 CheersAI Note。选择可读写的个人文件夹。切换不会搬移旧笔记，切回原目录即可查看。"}</p>
               <label>{T("笔记存储目录")} <input value={vault} onChange={(e) => setVault(e.target.value)} /></label>
-              <div className="row-buttons"><button onClick={() => void pick("vault")}>{T("选择…")}</button><button onClick={() => void applyVault()}>{T("应用（不迁移旧文件）")}</button></div>
-              <label>{T("录音目录")} <input value={audio} placeholder={T("默认：笔记存储目录/assets")} onChange={(e) => setAudio(e.target.value)} /></label>
-              <div className="row-buttons"><button onClick={() => void pick("audio")}>{T("选择…")}</button><button onClick={() => void invoke("audio_dir_set", { dir: audio }).then(() => flash(T("录音目录已保存"))).catch((e) => flash(String(e)))}>{T("应用")}</button></div>
+              <div className="row-buttons"><button onClick={() => void pick("vault")}>{T("选择…")}</button><button disabled={checking} onClick={() => void runCheck("vault")}>{T("应用（不迁移旧文件）")}</button></div>
+              <label>{T("录音目录")} <input value={audio} placeholder={T("默认：笔记存储目录/assets/recordings")} onChange={(e) => setAudio(e.target.value)} /></label>
+              <div className="row-buttons"><button onClick={() => void pick("audio")}>{T("选择…")}</button><button disabled={checking||blocked} onClick={() => void runCheck("audio")}>{T("应用")}</button></div>
+              <p className="setup-hint">{en?"Clear and apply to use assets/recordings under Notes. Check tests saved paths with a temporary file.":"录音留空并应用，恢复笔记目录下的 assets/recordings。检查会在已保存的目录创建、读回并删除临时文件。"}</p>
+              <button disabled={checking} onClick={()=>void runCheck()}>{en?"Check saved folders":"检查已保存目录"}</button>
               <button onClick={() => void invoke("obsidian_open", { vault: null, file: null }).then(() => flash(T("已尝试调起 Obsidian"))).catch((e) => flash(String(e)))}>{T("在 Obsidian 中打开")}</button>
             </div>
           )}
@@ -865,9 +902,10 @@ function SettingsModal({ updates,dirty,sources,security,blocked,open, onClose, t
           </ul></div>}
           {tab === "plugins" && (
             <div className="settings-group">
+              <p className="setup-hint">{en?"Choose the parent of models or alignment-runtime. Clear to use automatic discovery. Allow microphone access when recording.":"录音转写需要语音包。选择包含 models 或 alignment-runtime 的上一级目录，留空使用自动查找。首次录音时允许麦克风访问，录制系统声音时按系统提示授权。普通笔记无需安装语音包。"}</p>
               {components.map((c) => <div key={c.id} className="component-row"><span className={"dot " + (c.installed ? "ok" : "off")} />{T(c.label)} — {c.installed ? T("已安装") : T("未安装")}{c.reason && <small className="muted">{reasonText(c.reason)}</small>}</div>)}
               <label>{T("本地资源目录")} <input value={localRoot} onChange={(e) => setLocalRoot(e.target.value)} /></label>
-              <div className="row-buttons"><button onClick={() => void pick("local")}>{T("选择…")}</button><button onClick={() => void applyLocal()}>{T("应用")}</button><button onClick={() => void invoke<typeof components>("component_list").then(setComponents)}>{T("刷新")}</button></div>
+              <div className="row-buttons"><button onClick={() => void pick("local")}>{T("选择…")}</button><button disabled={checking} onClick={() => void runCheck("local")}>{T("应用")}</button><button onClick={() => void invoke<typeof components>("component_list").then(setComponents)}>{T("刷新")}</button></div>
             </div>
           )}
           {tab==="skills" && <AgentSkills en={locale==="en"}/>}

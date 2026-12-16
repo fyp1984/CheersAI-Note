@@ -342,11 +342,6 @@ pub fn model_key_read() -> Option<String> {
         .ok()
 }
 
-#[tauri::command]
-pub fn model_key_has() -> bool {
-    model_key_read().is_some()
-}
-
 /// 测试在线模型连通性（Q6 反馈）：HEAD/GET 端点，报告状态。
 #[tauri::command]
 pub fn model_test(endpoint: String) -> Result<String, String> {

@@ -31,7 +31,42 @@ fn root(app: &AppHandle) -> Result<PathBuf, String> {
         .map_err(|_| "无法访问应用数据目录".into())
 }
 
-fn state_view(s: ComponentState) -> ComponentView {
+fn check_pack(id: ComponentId, dir: &std::path::Path) -> Result<(), String> {
+    let files: &[&str] = match id {
+        ComponentId::AsrPack => &[
+            "zipformer/encoder-epoch-99-avg-1.int8.onnx",
+            "zipformer/decoder-epoch-99-avg-1.int8.onnx",
+            "zipformer/joiner-epoch-99-avg-1.int8.onnx",
+            "zipformer/tokens.txt",
+            "silero_vad.onnx",
+        ],
+        ComponentId::AlignPack => {
+            if cfg!(windows) {
+                &["python.exe"]
+            } else {
+                &["bin/python3.11"]
+            }
+        }
+    };
+    for file in files {
+        let path = dir.join(file);
+        if !fs::File::open(&path)
+            .and_then(|f| f.metadata())
+            .is_ok_and(|m| m.is_file() && m.len() > 0)
+        {
+            return Err(format!("请在核心插件中补齐可读文件 {}", path.display()));
+        }
+    }
+    Ok(())
+}
+
+fn state_view(mut s: ComponentState) -> ComponentView {
+    if let Some(ref p) = s.path {
+        if let Err(e) = check_pack(s.id, p) {
+            s.installed = false;
+            s.reason = Some(e);
+        }
+    }
     ComponentView {
         label: s.id.label(),
         id: s.id,
@@ -112,8 +147,28 @@ pub fn component_set_local_root(
 ) -> Result<Vec<ComponentView>, String> {
     let trimmed = dir.trim();
     let path = PathBuf::from(trimmed);
-    if !trimmed.is_empty() && !path.exists() {
-        return Err("指定的本地资源目录不存在".into());
+    if !trimmed.is_empty() {
+        if !path.is_absolute() || !path.is_dir() {
+            return Err("请选择存在的完整资源目录".into());
+        }
+        let mut found = false;
+        let mut reason = None;
+        for (name, id) in [
+            ("models", ComponentId::AsrPack),
+            ("alignment-runtime", ComponentId::AlignPack),
+        ] {
+            let pack = path.join(name);
+            if pack.is_dir() {
+                match check_pack(id, &pack) {
+                    Ok(()) => found = true,
+                    Err(e) => reason = Some(e),
+                }
+            }
+        }
+        if !found {
+            return Err(reason
+                .unwrap_or_else(|| "请选择包含 models 或 alignment-runtime 的上一级目录".into()));
+        }
     }
     write_local_root(&app, trimmed)?;
     let local = if trimmed.is_empty() { None } else { Some(path) };
@@ -174,4 +229,24 @@ fn autodetect_local_root() -> Option<PathBuf> {
 
 fn dirs_home() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
+}
+
+#[test]
+fn incomplete_speech_pack_is_not_installed() {
+    let tmp = tempfile::tempdir().unwrap();
+    assert!(check_pack(ComponentId::AsrPack, tmp.path()).is_err());
+    fs::create_dir(tmp.path().join("zipformer")).unwrap();
+    for file in [
+        "encoder-epoch-99-avg-1.int8.onnx",
+        "decoder-epoch-99-avg-1.int8.onnx",
+        "joiner-epoch-99-avg-1.int8.onnx",
+        "tokens.txt",
+    ] {
+        fs::write(tmp.path().join("zipformer").join(file), b"fixture").unwrap();
+    }
+    assert!(check_pack(ComponentId::AsrPack, tmp.path())
+        .unwrap_err()
+        .contains("silero_vad"));
+    fs::write(tmp.path().join("silero_vad.onnx"), b"fixture").unwrap();
+    check_pack(ComponentId::AsrPack, tmp.path()).unwrap();
 }

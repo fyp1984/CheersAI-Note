@@ -35,12 +35,6 @@ export function ModelPanel({en}:{en:boolean}){
     })();
     return ()=>{active=false;};
   },[]);
-  useEffect(()=>{
-    if(!online||lan)return;
-    let active=true;
-    void invoke<boolean>("model_key_has").then(v=>{if(active)setHasKey(v);}).catch(()=>{if(active)setHasKey(false);});
-    return ()=>{active=false;};
-  },[online,lan]);
   const embedding=(id:string)=>/^bge-m3(?::|$)/i.test(id);
   useEffect(()=>{
     if(!lan||!online)return;
@@ -115,7 +109,7 @@ export function ModelPanel({en}:{en:boolean}){
         {models.map(id=><option key={id} value={id} disabled={embedding(id)}>{id}{embedding(id)?(en?" (embeddings only)":"（仅向量）"):""}</option>)}
       </select> : <input list="model-options" value={model} disabled={pending} placeholder={T("点右侧刷新从服务器加载")} onChange={e=>setModel(e.target.value)}/>}</label>
       {!lan&&<datalist id="model-options">{models.map(m=><option key={m} value={m}/>)}</datalist>}
-      {!lan&&<label>API Key <input type="password" autoComplete="off" disabled={pending} value={key} placeholder={hasKey?T("已保存（系统钥匙串）"):T("存入系统钥匙串")} onChange={e=>setKey(e.target.value)}/></label>}
+      {!lan&&<label>API Key <input type="password" autoComplete="off" disabled={pending} value={key} placeholder={hasKey?T("已保存（系统钥匙串）"):(en?"Leave blank to keep existing key":"留空保留原密钥，填写后存入系统钥匙串")} onChange={e=>setKey(e.target.value)}/></label>}
     </> : <p className="muted">{en?"Local rules need no endpoint or API key. No transcript is sent.":"本地规则无需端点或密钥，转写内容不外发。"}</p>}
     <div className="row-buttons">
       <button className="primary" disabled={pending||mode==="local"} onClick={()=>void act("save")}>{T("保存配置")}</button>

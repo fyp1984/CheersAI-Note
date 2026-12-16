@@ -118,6 +118,7 @@ export function installDevMock(): void {
     note_reveal:desktopOnly,
     note_open_default:desktopOnly,
     note_open_obsidian:desktopOnly,
+    check_storage: () => ["/Users/me/Documents/CheersAI Note", "/Users/me/Audio/CheersAI-Note"],
     vault_path: () => "/Users/me/Documents/CheersAI Note",
     vault_set: (a) => a.dir,
     component_list: () => [
@@ -183,8 +184,8 @@ export function installDevMock(): void {
     ai_generate_checklist: () => ({ section: "清单体格式化", content: "### 决定\n- 压测提前", count: 1, engine: model.mode }),
     ai_generate_summary: () => ({ section: "全文内容摘要", content: "本次会议决定压测提前。", count: 1, engine: model.mode }),
     login_state: () => ({ kind: "anonymous" }),
-    login_server_get: () => null,
-    login_server_set: () => undefined,
+    login_start:desktopOnly,login_cancel:()=>undefined,
+
     obsidian_open: () => "obsidian",
     start_capture: () => { throw new Error("浏览器预览不采集声音，请使用桌面应用录音"); },
     stop_capture: () => undefined,
