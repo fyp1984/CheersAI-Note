@@ -69,7 +69,7 @@ async function run(browser, {width,locale,theme}) {
   const names = en ? ['File','Edit','View','Insert','Format','Tools','Help'] : [...'文件 编辑 视图 插入 格式 工具 帮助'.split(' ')];
   const settings = en ? ['About','Appearance','Editor','Files & links','Security','Hotkeys','Core plugins','Skills','AI & model'] :
     ['关于','外观','编辑器','文件与链接','安全管理','快捷键','核心插件','技能','AI 与模型'];
-  const palette = () => page.click('.titlebar-actions button');
+  const palette = () => page.click('.titlebar-actions > button');
   async function popup(name,open,box,dismiss) {
     await test(name+' open', async()=>{ await open(); await L(box).waitFor(); });
     await test(name+' content', async()=>{
@@ -148,11 +148,11 @@ async function run(browser, {width,locale,theme}) {
       await inspect('.app-shell,.titlebar,.playbar,.toolbar,.statusbar,.filetree');
     });
     await test('attributes',async()=>{
-      for(const s of ['.note-search','.playbar > select:first-of-type','.filetree-bottom button','.filetree-actions button']){
+      for(const s of ['.note-search','.playbar .rc-source > button','.filetree-bottom button','.filetree-actions button']){
         assert(await L(s).count(),s);
         for(const el of await L(s).all()) assert((await el.getAttribute('aria-label'))?.trim(),s);
       }
-      for(const s of ['.privacy-badge','.playbar-rec','.titlebar-actions button']) assert((await L(s).getAttribute('title'))?.trim(),s);
+      for(const s of ['.privacy-badge','.playbar-rec','.titlebar-actions > button']) assert((await L(s).getAttribute('title'))?.trim(),s);
     });
     await test('search',async()=>{
       await page.fill('.note-search','qa-no-match-981277');

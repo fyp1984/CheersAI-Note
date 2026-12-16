@@ -17,6 +17,8 @@ struct Track {
     id: String,
     rate: u32,
     samples: u64,
+    #[serde(default)]
+    offset: u64,
 }
 #[derive(Default)]
 struct Recording {
@@ -34,7 +36,9 @@ pub struct Clips {
     pub(crate) key: CryptoVault,
     /// 写入序号：保证 all_raw 按录音时间顺序拼接（原先按随机 UUID 排序 = 杂音）。
     seq: AtomicU64,
+    files: Mutex<std::collections::HashMap<Uuid, PathBuf>>,
     recording: Mutex<Recording>,
+    checkpoint: Option<(PathBuf, std::sync::Weak<CryptoVault>)>,
 }
 impl Clips {
     fn ensure_saved(&self) -> Result<(), String> {
@@ -53,7 +57,9 @@ impl Clips {
             _temp: Some(td),
             key: CryptoVault::unlock(CryptoVault::generate_key()),
             seq: AtomicU64::new(0),
+            files: Mutex::default(),
             recording: Mutex::default(),
+            checkpoint: None,
         })
     }
     /// 持久化到指定目录（录音正常保存，进程退出不丢）。
@@ -65,11 +71,26 @@ impl Clips {
             _temp: None,
             key: CryptoVault::unlock(CryptoVault::generate_key()),
             seq: AtomicU64::new(0),
+            files: Mutex::default(),
             recording: Mutex::default(),
+            checkpoint: None,
         })
+    }
+    // Publish encrypted recovery metadata only after the chunk and wrapped key are durable.
+    pub(crate) fn bind(&mut self, path: PathBuf, key: Arc<CryptoVault>) -> Result<(), String> {
+        let _guard = WRITE.lock().map_err(|_| "录音锁异常")?;
+        recover(&path, &key)?;
+        wrap(&self.directory, &key, &self.key)?;
+        self.checkpoint = Some((path, Arc::downgrade(&key)));
+        Ok(())
     }
     pub(crate) fn path(&self, id: Uuid) -> PathBuf {
         // 新写入的文件名带序号前缀；旧文件（纯 uuid 名）也能读取（见 find_path）。
+        if let Ok(files) = self.files.lock() {
+            if let Some(path) = files.get(&id) {
+                return path.clone();
+            }
+        }
         let exact = self.directory.join(format!("{id}"));
         if exact.exists() {
             return exact;
@@ -92,20 +113,40 @@ impl Clips {
     pub fn put(&self, pcm: &[i16]) -> Result<Uuid, String> {
         let id = Uuid::new_v4();
         let raw: Vec<_> = pcm.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let path = self.seq_path(id);
         self.key
-            .save(&self.seq_path(id), id.as_bytes(), &raw)
+            .save(&path, id.as_bytes(), &raw)
             .map_err(|e| e.to_string())?;
+        if let Ok(mut files) = self.files.lock() {
+            files.insert(id, path);
+        }
         Ok(id)
     }
 
     // Each capture worker submits its own continuous, native-rate mono stream.
     pub fn put_track(&self, source: &str, pcm: &[i16], rate: u32) -> Result<Uuid, String> {
+        self.put_chunk(source, pcm, rate, 0)
+    }
+    pub(crate) fn put_chunk(
+        &self,
+        source: &str,
+        pcm: &[i16],
+        rate: u32,
+        offset: u64,
+    ) -> Result<Uuid, String> {
         let mut recording = self.recording.lock().map_err(|_| "录音状态异常")?;
         if !matches!(source, "system" | "mic")
             || pcm.is_empty()
             || rate == 0
             || rate > 768000
-            || recording.tracks.iter().any(|t| t.source == source)
+            || recording
+                .tracks
+                .iter()
+                .rev()
+                .find(|t| t.source == source)
+                .map_or(offset != 0, |t| {
+                    t.offset + t.samples != offset || t.rate != rate
+                })
             || recording.pending.iter().any(|(t, _)| t.source == source)
             || recording.saved.is_some()
         {
@@ -120,10 +161,18 @@ impl Clips {
                 id: id.to_string(),
                 rate,
                 samples: pcm.len() as u64,
+                offset,
             },
             raw,
         ));
         self.flush_tracks(&mut recording)?;
+        if let Some((path, key)) = &self.checkpoint {
+            let take = make_take(self.directory.clone(), recording.tracks.clone(), 0)?;
+            let data = serde_json::to_vec(&take).map_err(|_| "无法编码录音检查点")?;
+            let key = key.upgrade().ok_or("录音已锁定")?;
+            key.save(&journal(path), RECOVERY, &data)
+                .map_err(|_| "无法保存录音检查点，请检查磁盘空间")?;
+        }
         Ok(id)
     }
 
@@ -158,7 +207,7 @@ impl Clips {
     }
     pub fn master_or_all(&self) -> Result<Vec<u8>, String> {
         if let Some(t) = self.tracks()?.first() {
-            return read_track(&self.key, &self.directory, t);
+            return collect_current(&self.key, &self.directory, &self.tracks()?, &t.source);
         }
         Err("尚无连续音轨，请等待录音停止".into())
     }
@@ -321,24 +370,6 @@ pub async fn replay_export_wav(
         .transpose()?;
     let current = state.0.lock().map_err(|_| "会话不可用")?.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let (pcm, rate) = if let Some(index_path) = saved {
-            let index = Index::load(&index_path, &key)?;
-            let source = source.as_deref().unwrap_or("mix");
-            let rate = index.rate(source).ok_or("该音源没有录音")?;
-            (index.audio(&key, source, 0, index.duration())?, rate)
-        } else {
-            let clips = current.ok_or("当前会话没有录音")?;
-            let tracks = clips.tracks()?;
-            let t = match source.as_deref() {
-                None => tracks.first(),
-                Some(s) => tracks.iter().find(|t| t.source == s),
-            }
-            .ok_or("导出混音请提供 notePath")?;
-            (read_track(&clips.key, &clips.directory, t)?, t.rate)
-        };
-        if pcm.len() > u32::MAX as usize - 36 {
-            return Err("超过 WAV 容量".into());
-        }
         let parent = target
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -346,14 +377,47 @@ pub async fn replay_export_wav(
         fs::create_dir_all(parent).map_err(|_| "无法创建导出目录")?;
         use std::io::Write;
         let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|_| "无法创建 WAV")?;
-        file.write_all(&pcm_i16_to_wav(&pcm, rate, 1))
-            .and_then(|_| file.as_file().sync_all())
-            .map_err(|_| "写入 WAV 失败")?;
+        if let Some(index_path) = saved {
+            let index = Index::load(&index_path, &key)?;
+            let source = source.as_deref().unwrap_or("mix");
+            let rate = index.rate(source).ok_or("该音源没有录音")?;
+            let n = index.duration() * u64::from(rate) / 1000 * 2;
+            file.write_all(&wav_header(n, rate)?)
+                .map_err(|_| "无法写入 WAV 头")?;
+            index.pipe(&key, source, &mut file)?;
+        } else {
+            let clips = current.ok_or("当前会话没有录音")?;
+            let tracks = clips.tracks()?;
+            let name = source
+                .as_deref()
+                .or_else(|| tracks.first().map(|t| t.source.as_str()))
+                .ok_or("没有可导出音轨")?;
+            let mut chunks = tracks.iter().filter(|t| t.source == name).peekable();
+            let rate = chunks.peek().ok_or("导出混音请提供笔记")?.rate;
+            let n = chunks.clone().map(|t| t.samples * 2).sum();
+            file.write_all(&wav_header(n, rate)?)
+                .map_err(|_| "无法写入 WAV 头")?;
+            for chunk in chunks {
+                file.write_all(&read_track(&clips.key, &clips.directory, chunk)?)
+                    .map_err(|_| "写入 WAV 失败")?;
+            }
+        }
+        file.as_file().sync_all().map_err(|_| "同步 WAV 失败")?;
         file.persist(target).map_err(|_| "保存 WAV 失败")?;
         Ok(())
     })
     .await
     .map_err(|_| "导出任务失败")?
+}
+
+fn wav_header(n: u64, rate: u32) -> Result<Vec<u8>, String> {
+    if n > u64::from(u32::MAX) - 36 {
+        return Err("超过 WAV 容量".into());
+    }
+    let mut header = pcm_i16_to_wav(&[], rate, 1);
+    header[4..8].copy_from_slice(&(n as u32 + 36).to_le_bytes());
+    header[40..44].copy_from_slice(&(n as u32).to_le_bytes());
+    Ok(header)
 }
 
 fn pcm_i16_to_wav(pcm: &[u8], rate: u32, channels: u16) -> Vec<u8> {
@@ -604,7 +668,23 @@ struct Index {
     #[serde(default)]
     speakers: std::collections::BTreeMap<String, Vec<Value>>,
 }
-fn read_track(key: &CryptoVault, dir: &Path, t: &Track) -> Result<Vec<u8>, String> {
+fn collect_current(
+    key: &CryptoVault,
+    dir: &Path,
+    tracks: &[Track],
+    source: &str,
+) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    for t in tracks.iter().filter(|t| t.source == source) {
+        out.extend_from_slice(&read_track(key, dir, t)?);
+    }
+    Ok(out)
+}
+fn read_track(
+    key: &CryptoVault,
+    dir: &Path,
+    t: &Track,
+) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
     let id = Uuid::parse_str(&t.id).map_err(|_| "音轨编号无效")?;
     let raw = key
         .read(&dir.join(format!("{id}.track")), id.as_bytes())
@@ -612,7 +692,62 @@ fn read_track(key: &CryptoVault, dir: &Path, t: &Track) -> Result<Vec<u8>, Strin
     if raw.len() as u64 != t.samples * 2 {
         return Err("音轨长度异常".into());
     }
-    Ok(raw.to_vec())
+    Ok(raw)
+}
+// A legacy GCM tag authenticates the complete track, so the first seek must
+// read it once. Cache only independently authenticated windows; never alter it.
+fn window_bytes(
+    key: &CryptoVault,
+    dir: &Path,
+    t: &Track,
+    start: u64,
+    end: u64,
+) -> Result<(u64, zeroize::Zeroizing<Vec<u8>>), String> {
+    let step = u64::from(t.rate) * 10;
+    if t.samples <= step {
+        return Ok((0, read_track(key, dir, t)?));
+    }
+    let id = Uuid::parse_str(&t.id).map_err(|_| "音轨编号无效")?;
+    let original = dir.join(format!("{id}.track"));
+    let meta = original.metadata().map_err(|_| "音轨缺失")?;
+    if meta.len() != t.samples * 2 + 32 {
+        return Err("音轨长度异常".into());
+    }
+    let version = meta
+        .modified()
+        .ok()
+        .and_then(|v| v.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|v| v.as_nanos())
+        .unwrap_or_default();
+    let cache = dir.join(".windows-v1");
+    let from = start / step;
+    let to = end.min(t.samples).div_ceil(step);
+    let name = |i: u64| format!("{id}-{version}-{i}");
+    let mut pcm = zeroize::Zeroizing::new(Vec::new());
+    for i in from..to {
+        let token = name(i);
+        match key.read(&cache.join(&token), token.as_bytes()) {
+            Ok(part) if part.len() as u64 == (t.samples - i * step).min(step) * 2 => {
+                pcm.extend_from_slice(&part)
+            }
+            _ => {
+                let full = read_track(key, dir, t)?;
+                if !cache.is_symlink() && version != 0 {
+                    for (n, data) in full.chunks(step as usize * 2).enumerate() {
+                        let token = name(n as u64);
+                        if key
+                            .save(&cache.join(&token), token.as_bytes(), data)
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                }
+                return Ok((0, full));
+            }
+        }
+    }
+    Ok((from * step, pcm))
 }
 fn shift(blocks: &mut [Value], offset: u64) -> Result<(), String> {
     for block in blocks {
@@ -656,7 +791,7 @@ impl Index {
                 Some(json!({"source":source,"rate":rate,"durationMs":duration}))
             })
             .collect();
-        json!({"tracks":tracks,"durationMs":duration,"blocks":self.blocks,"segments":self.blocks,"cuts":self.cuts,"speakers":self.speakers})
+        json!({"tracks":tracks,"durationMs":duration,"blocks":self.blocks,"cuts":self.cuts,"speakers":self.speakers})
     }
     fn rate(&self, source: &str) -> Option<u32> {
         if source == "mix" {
@@ -691,6 +826,24 @@ impl Index {
         key.save(path, INDEX_CONTEXT, &bytes)
             .map_err(|_| "保存录音索引失败")?;
         Ok(self.info())
+    }
+    fn pipe(
+        &self,
+        key: &CryptoVault,
+        source: &str,
+        out: &mut impl std::io::Write,
+    ) -> Result<(), String> {
+        for start in (0..self.duration()).step_by(30000) {
+            let pcm = zeroize::Zeroizing::new(self.audio(
+                key,
+                source,
+                start,
+                (start + 30000).min(self.duration()),
+            )?);
+            out.write_all(&pcm)
+                .map_err(|_| "流式写入音频失败，请检查空间和权限")?;
+        }
+        Ok(())
     }
     fn audio(
         &self,
@@ -737,10 +890,28 @@ impl Index {
                 .iter()
                 .filter(|t| source == "mix" || t.source == source)
             {
-                let pcm = read_track(&session, &take.dir, t)?;
                 let base = take.start * rate / 1000;
-                for i in first.max(base)..last.min((take.start + take.duration) * rate / 1000) {
-                    let pos = (i - base) * u64::from(t.rate);
+                let hz = u64::from(t.rate);
+                let from = first.max(base + (t.offset * rate).div_ceil(hz));
+                let to = last
+                    .min(base + ((t.offset + t.samples) * rate).div_ceil(hz))
+                    .min((take.start + take.duration) * rate / 1000);
+                if from >= to {
+                    continue;
+                }
+                let begin = (from - base) * hz / rate - t.offset;
+                let finish =
+                    ((to - 1 - base) * hz / rate - t.offset) + if hz == rate { 1 } else { 2 };
+                let (skip, pcm) = window_bytes(&session, &take.dir, t, begin, finish)?;
+                if hz == rate && source != "mix" {
+                    let a = ((from - base - t.offset - skip) * 2) as usize;
+                    let b = ((from - first) * 2) as usize;
+                    let len = ((to - from) * 2) as usize;
+                    out[b..b + len].copy_from_slice(&pcm[a..a + len]);
+                    continue;
+                }
+                for i in from..to {
+                    let pos = (i - base) * hz - (t.offset + skip) * rate;
                     let j = (pos / rate) as usize * 2;
                     if j >= pcm.len() {
                         break;
@@ -758,6 +929,65 @@ impl Index {
         }
         Ok(out)
     }
+}
+pub(crate) fn pipe_recording(
+    path: &Path,
+    key: &CryptoVault,
+    source: &str,
+    duration: u64,
+    out: &mut impl std::io::Write,
+) -> Result<(), String> {
+    let index = Index::load(path, key)?;
+    if index.duration() != duration {
+        return Err("录音已变更，请重试".into());
+    }
+    index.pipe(key, source, out)
+}
+const RECOVERY: &[u8] = b"note-take-checkpoint-v1";
+fn journal(path: &Path) -> PathBuf {
+    path.with_extension("replay.pending")
+}
+fn wrap(dir: &Path, key: &CryptoVault, session: &CryptoVault) -> Result<(), String> {
+    key.save(
+        &dir.join("key.enc"),
+        dir.file_name().ok_or("无效录音目录")?.as_encoded_bytes(),
+        session.clone_key().as_slice(),
+    )
+    .map_err(|_| "无法保存会话密钥".into())
+}
+fn make_take(dir: PathBuf, tracks: Vec<Track>, start: u64) -> Result<Take, String> {
+    let duration = tracks
+        .iter()
+        .map(|t| ((t.samples + t.offset) * 1000).div_ceil(t.rate as u64))
+        .max()
+        .ok_or("无连续音轨，请等待采集停止")?;
+    Ok(Take {
+        dir,
+        start,
+        duration,
+        tracks,
+    })
+}
+// Caller holds WRITE. A crash between index replacement and journal deletion is idempotent.
+fn recover(path: &Path, key: &CryptoVault) -> Result<bool, String> {
+    let pending = journal(path);
+    if !pending.try_exists().map_err(|_| "无法访问录音检查点")? {
+        return Ok(false);
+    }
+    let bytes = key
+        .read(&pending, RECOVERY)
+        .map_err(|_| "录音检查点损坏或已锁定")?;
+    let mut take: Take = serde_json::from_slice(&bytes).map_err(|_| "录音检查点无效")?;
+    let mut index = Index::load(path, key)?;
+    let new = !index.takes.iter().any(|t| t.dir == take.dir);
+    if new {
+        take.start = index.duration();
+        index.takes.push(take);
+        index.speakers.clear();
+        index.persist(path, key, None)?;
+    }
+    fs::remove_file(pending).map_err(|_| "无法清理已恢复的录音检查点")?;
+    Ok(new)
 }
 fn append(
     path: &Path,
@@ -778,35 +1008,29 @@ fn append(
     let mut index = Index::load(path, key)?;
     let dir = clips.directory.clone();
     if index.takes.iter().any(|s| s.dir == dir) {
+        recording.saved = Some(path.to_owned());
         return Ok(index.info());
     }
-    let duration = tracks
-        .iter()
-        .map(|t| (t.samples * 1000).div_ceil(t.rate as u64))
-        .max()
-        .ok_or("无连续音轨，请等待采集停止")?;
+    if clips.checkpoint.as_ref().is_some_and(|(p, _)| p != path) {
+        return Err("录音绑定笔记已改变".into());
+    }
     let start = index.duration();
     shift(&mut blocks, start)?;
-    key.save(
-        &dir.join("key.enc"),
-        dir.file_name().ok_or("无效录音目录")?.as_encoded_bytes(),
-        clips.key.clone_key().as_slice(),
-    )
-    .map_err(|_| "无法保存会话密钥")?;
-    index.takes.push(Take {
-        dir,
-        start,
-        duration,
-        tracks,
-    });
+    if clips.checkpoint.is_none() {
+        wrap(&dir, key, &clips.key)?;
+    }
+    index.takes.push(make_take(dir, tracks, start)?);
     index.speakers.clear();
     index.blocks.extend(blocks);
     let info = index.persist(path, key, cuts)?;
+    if clips.checkpoint.is_some() {
+        let _ = fs::remove_file(journal(path));
+    }
     recording.saved = Some(path.to_owned());
     Ok(info)
 }
 #[tauri::command]
-pub fn replay_save(
+pub async fn replay_save(
     app: tauri::AppHandle,
     state: tauri::State<'_, ReplayState>,
     privacy: tauri::State<'_, PrivacyState>,
@@ -816,7 +1040,6 @@ pub fn replay_save(
     cuts: Option<Vec<u64>>,
 ) -> Result<Value, String> {
     let key = privacy.recording()?;
-    let _guard = WRITE.lock().map_err(|_| "录音锁异常")?;
     let path = crate::notes::replay_index(&app, &path)?;
     tauri::Manager::state::<crate::capture::CaptureState>(&app).ensure_idle()?;
     let clips = state
@@ -825,27 +1048,43 @@ pub fn replay_save(
         .map_err(|_| "录音状态异常")?
         .clone()
         .ok_or("没有录音")?;
-    append(
-        &path,
-        &key,
-        &clips,
-        blocks.or(segments).unwrap_or_default(),
-        cuts,
-    )
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = WRITE.lock().map_err(|_| "录音锁异常")?;
+        append(
+            &path,
+            &key,
+            &clips,
+            blocks.or(segments).unwrap_or_default(),
+            cuts,
+        )
+    })
+    .await
+    .map_err(|_| "录音保存任务异常")?
 }
 #[tauri::command]
-pub fn replay_load(
+pub async fn replay_load(
     app: tauri::AppHandle,
     privacy: tauri::State<'_, PrivacyState>,
     path: String,
 ) -> Result<Value, String> {
     let key = privacy.recording()?;
-    let _guard = WRITE.lock().map_err(|_| "录音锁异常")?;
     let path = crate::notes::replay_index(&app, &path)?;
-    if !path.try_exists().map_err(|_| "无法访问录音索引")? {
-        return Ok(Index::default().info());
-    }
-    Ok(Index::load(&path, &key)?.info())
+    tauri::async_runtime::spawn_blocking(move || {
+        let capture = tauri::Manager::state::<crate::capture::CaptureState>(&app);
+        let _quiet = capture.idle_guard()?;
+        let idle = tauri::Manager::state::<ReplayState>(&app)
+            .ensure_saved()
+            .is_ok();
+        let _guard = WRITE.lock().map_err(|_| "录音锁异常")?;
+        let recovered = idle && recover(&path, &key)?;
+        let mut value = Index::load(&path, &key)?.info();
+        if recovered {
+            value["recovered"] = json!(true);
+        }
+        Ok(value)
+    })
+    .await
+    .map_err(|_| "索引加载异常")?
 }
 #[tauri::command]
 pub fn replay_update(
@@ -888,7 +1127,17 @@ pub async fn replay_audio(
     let key = privacy.recording()?;
     let path = crate::notes::replay_index(&app, &path)?;
     tauri::async_runtime::spawn_blocking(move || {
+        // Serialize decryption to bound memory during rapid scrubbing.
+        static DECODER: Mutex<()> = Mutex::new(());
+        let _decoder = DECODER.lock().map_err(|_| "音频解密任务异常")?;
         let index = Index::load(&path, &key)?;
+        if end_ms
+            .unwrap_or(index.duration())
+            .saturating_sub(start_ms.unwrap_or(0))
+            > 60_000
+        {
+            return Err("回听窗口最多 60 秒，请分段加载".into());
+        }
         index
             .audio(
                 &key,
@@ -900,4 +1149,137 @@ pub async fn replay_audio(
     })
     .await
     .map_err(|_| "回听任务失败")?
+}
+
+#[cfg(test)]
+mod long_recording {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn legacy_cache_seeks_across_window_boundaries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let key = CryptoVault::unlock(CryptoVault::generate_key());
+        let clips = Clips::new_in(tmp.path().to_owned()).unwrap();
+        let path = tmp.path().join("old.replay");
+        let samples = (0..48000 * 31).map(|i| i as i16).collect::<Vec<_>>();
+        let id = clips.put_track("mic", &samples, 48000).unwrap();
+        let old = clips.directory.join(format!("{id}.track"));
+        let original = fs::read(&old).unwrap();
+        append(&path, &key, &clips, vec![], None).unwrap();
+        let index = Index::load(&path, &key).unwrap();
+        assert!(!clips.directory.join(".windows-v1").exists());
+        for (a, b) in [(0, 5000), (19901, 21200), (30000, 31000)] {
+            let actual = index.audio(&key, "mic", a, b).unwrap();
+            let wanted = samples[a as usize * 48..b as usize * 48]
+                .iter()
+                .flat_map(|x| x.to_le_bytes())
+                .collect::<Vec<_>>();
+            assert_eq!(actual, wanted);
+        }
+        assert_eq!(fs::read(old).unwrap(), original);
+        assert_eq!(
+            fs::read_dir(clips.directory.join(".windows-v1"))
+                .unwrap()
+                .count(),
+            4
+        );
+    }
+    #[test]
+    fn recovery_is_atomic_idempotent_and_skips_damaged_unrelated_chunks() {
+        let d = tempfile::tempdir().unwrap();
+        let key = Arc::new(CryptoVault::unlock(CryptoVault::generate_key()));
+        let path = d.path().join(".session.md.replay");
+        let mut c = Clips::new_in(d.path().to_owned()).unwrap();
+        c.bind(path.clone(), key.clone()).unwrap();
+        assert_eq!(
+            Arc::strong_count(&key),
+            1,
+            "completed captures must not prevent locking"
+        );
+        let first = c.put_chunk("mic", &[3; 16000], 16000, 0).unwrap();
+        c.put_chunk("mic", &[4; 16000], 16000, 16000).unwrap();
+        let corrupt = c.directory.join(format!("{first}.track"));
+        drop(c);
+        let original = fs::read(journal(&path)).unwrap();
+        assert!(recover(&path, &key).unwrap());
+        fs::write(journal(&path), original).unwrap();
+        assert!(!recover(&path, &key).unwrap());
+        fs::write(corrupt, b"truncated").unwrap();
+        let index = Index::load(&path, &key).unwrap();
+        assert_eq!(index.duration(), 2000);
+        assert_eq!(
+            index.audio(&key, "mic", 1000, 1001).unwrap(),
+            4i16.to_le_bytes().repeat(16)
+        );
+        assert!(index.audio(&key, "mic", 0, 1).is_err());
+        assert!(!journal(&path).exists());
+    }
+    #[test]
+    #[ignore = "writes 400 MB of encrypted synthetic PCM"]
+    fn long_two_lane_encrypted_recording() {
+        let d = tempfile::tempdir().unwrap();
+        let key = Arc::new(CryptoVault::unlock(CryptoVault::generate_key()));
+        let path = d.path().join(".session.md.replay");
+        let mut c = Clips::new_in(d.path().to_owned()).unwrap();
+        c.bind(path.clone(), key.clone()).unwrap();
+        let clock = Instant::now();
+        let count = 216u64;
+        let hz = 48000;
+        let frames = hz as u64 * 10;
+        let mut elapsed = vec![];
+        for i in 0..count {
+            for (name, sample) in [("mic", i as i16 + 1), ("system", 400i16)] {
+                let pcm = vec![sample; frames as usize];
+                let start = Instant::now();
+                c.put_chunk(name, &pcm, hz, i * frames).unwrap();
+                elapsed.push(start.elapsed().as_micros());
+            }
+        }
+        elapsed.sort();
+        println!("36 min x 2 x 48kHz mono; {} encrypted chunks, {} PCM bytes; write p95 {} us; total accelerated {:?}",elapsed.len(),count*frames*4,elapsed[elapsed.len()*95/100],clock.elapsed());
+        let blocks=(0..2160).map(|n|json!({"speaker":"me","text":"请核对原始会议记录","anchor":{"start_ms":1000*n,"end_ms":1000*n+990},"clip_id":Uuid::new_v4().to_string()})).collect();
+        let now = Instant::now();
+        let value = append(&path, &key, &c, blocks, None).unwrap();
+        println!("commit with 2160 anchors: {:?}", now.elapsed());
+        assert_eq!(value["durationMs"], 2160000);
+        assert!(!journal(&path).exists());
+        let dir = c.directory.clone();
+        drop(c);
+        let moved = dir.with_extension("offline");
+        fs::rename(&dir, &moved).unwrap();
+        let now = Instant::now();
+        let index = Index::load(&path, &key).unwrap();
+        assert_eq!(index.info()["blocks"].as_array().unwrap().len(), 2160);
+        println!("history with all PCM files offline: {:?}", now.elapsed());
+        fs::rename(moved, dir).unwrap();
+        let mut reads = vec![];
+        for i in 0..25u64 {
+            let ms = (i * 7919 + 1800001).min(2154999);
+            let now = Instant::now();
+            let raw = index.audio(&key, "mix", ms, ms + 5000).unwrap();
+            reads.push(now.elapsed().as_micros());
+            assert_eq!(raw.len(), 480000);
+            for (j, bytes) in raw.chunks_exact(2).enumerate() {
+                let expected = 401 + ((ms * 48 + j as u64) / frames) as i16;
+                assert_eq!(i16::from_le_bytes([bytes[0], bytes[1]]), expected);
+            }
+        }
+        reads.sort();
+        println!(
+            "25 seeks after 30min, 6,000,000 mix samples verified; p50 {} us p95 {} us",
+            reads[12], reads[23]
+        );
+        assert_eq!(
+            index.audio(&key, "mic", 2159999, 2160000).unwrap(),
+            216i16.to_le_bytes().repeat(48)
+        );
+        let now = Instant::now();
+        let mut wav = tempfile::tempfile().unwrap();
+        let n = frames * count * 2;
+        std::io::Write::write_all(&mut wav, &wav_header(n, hz).unwrap()).unwrap();
+        index.pipe(&key, "mic", &mut wav).unwrap();
+        assert_eq!(wav.metadata().unwrap().len(), n + 44);
+        println!("full mic WAV {} bytes in {:?}", n + 44, now.elapsed());
+    }
 }

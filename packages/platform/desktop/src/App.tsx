@@ -1,3 +1,8 @@
+import { FeedbackDialog, FeedbackButton } from "./Feedback";
+import {GuideLink} from "./Dictionary";
+import {Pop,Notices,InputCheck} from "./RecordingControls";
+import {FirstSteps} from "./FirstSteps";
+import {LoginPanel,type Account} from "./LoginPanel";
 import {AiLedger} from "./AiLedger";
 import {AgentSkills} from "./AgentSkills";
 import {PolicyPreview} from "./PolicyPreview";
@@ -5,7 +10,7 @@ import {applyQuestion,type QuestionAction} from "./questionActions";
 import {useUpdates, UpdatePanel, type Updates} from "./UpdatePanel";
 import {LibrarySettings, SourcePicker, useSources, type Hit} from "./QuestionSources";
 
-import {NumberField,Notice} from "./FormField";
+import {NumberField} from "./FormField";
 import {ModelPanel} from "./ModelPanel";
 import {message} from "./messages";
 import {CommandPalette} from "./CommandPalette";
@@ -77,7 +82,7 @@ function About() {
   return (
     <div className="about">
       <div className="about-hero">
-        <div className="about-logo" />
+        <img className="about-logo" src={logoUrl} alt="CheersAI Note" />
         <div>
           <h1>CheersAI Note</h1>
           <p className="muted">{tr("对话现场的提问副驾 —— 记得下，问得深。")}</p>
@@ -112,11 +117,21 @@ export default function App() {
   const [locale, setLocale] = useState<Locale>("zh-CN");
   const [showPalette, setShowPalette] = useState(false);
   const [toast, setToast] = useState("");
+  const [storageRevision, setStorageRevision] = useState(0);
   const [showLogin, setShowLogin] = useState(false);
   const [showPrivacy, setShowPrivacy] = useState(false);
+  const [showFeedback, setShowFeedback] = useState(false);
   const [showAbout, setShowAbout] = useState(false);
-  const [loginState, setLoginState] = useState<{ kind: string; qr_content?: string | null }>({ kind: "anonymous" });
-  const [serverUrl, setServerUrl] = useState("");
+  const [loginState,setLoginState]=useState<Account>({kind:"anonymous"});
+  useEffect(()=>{
+    let current=true;
+    let denied=false;
+    const sync=()=>{if(denied)return;void invoke<Account>("login_state").then(state=>{if(current&&state)setLoginState(state)}).catch(e=>{if(String(e)==="KEYCHAIN")denied=true;if(current)setLoginState(prev=>prev.expires_at&&prev.expires_at<=Date.now()/1000?{kind:"anonymous"}:prev);});};
+    sync();
+    const timer=setInterval(sync,60000);
+    return ()=>{current=false;clearInterval(timer);};
+  },[loginState.kind]);
+
   const [menuOpen, setMenuOpen] = useState<string | null>(null);
   const [askNew, setAskNew] = useState(false);
   const [busy, setBusy] = useState("");
@@ -125,7 +140,6 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [sidebarWidth, setSidebarWidth] = useState(240);
   const [absPath, setAbsPath] = useState("");
-  const [sel, setSel] = useState<{ x: number; y: number; text: string } | null>(null);
   const docRef=useRef(activeRel); docRef.current=activeRel;
   const contentRef = useRef(content); contentRef.current = content;
 
@@ -139,6 +153,7 @@ export default function App() {
   const [saveError,setSaveError] = useState("");
   const recordingLock = useRef(false);
   const [mandarin,setMandarin]=useState(false);
+  const [testing,setTesting]=useState(false);
   const [inputSource,setInputSource]=useState<Source>("mix");
   const recording = useRecording((text) => { contentRef.current = writeSection(contentRef.current, "原文转写", text); setContent(contentRef.current); setDirty(true); });
 
@@ -164,7 +179,11 @@ export default function App() {
     setToast(m);
     toastTimer.current=window.setTimeout(()=>setToast(""),4500);
   }, []);
-  useEffect(()=>()=>clearTimeout(toastTimer.current),[]);
+  useEffect(()=>{
+    const notify=(e:Event)=>flash((e as CustomEvent<string>).detail);
+    window.addEventListener("note-feedback",notify);
+    return ()=>{window.removeEventListener("note-feedback",notify);clearTimeout(toastTimer.current)};
+  },[flash]);
 
   const save = useCallback(async () => {
     if (!activeRel) { flash(T("请先新建或打开笔记")); return; }
@@ -201,6 +220,7 @@ export default function App() {
   };
   const [consent,setConsent]=useState(false);
   const toggleRecord = useCallback(async (confirmed=false) => {
+    if(testing)return;
     if (recording.state === "active") { await recording.pause(); return; }
     if (recording.state === "paused") { await recording.resume(); return; }
     if(recording.state==="interrupted")return;
@@ -213,9 +233,9 @@ export default function App() {
     try {
       await unlock();
       setSaveError("");
-      await recording.start(extractSection(contentRef.current,"原文转写"),inputSource,mandarin);
+      await recording.start(extractSection(contentRef.current,"原文转写"),inputSource,mandarin,activeRel);
     } catch(e) { recordingLock.current=false; flash(String(e)); }
-  }, [recording,activeRel,timeline,playback,flash,inputSource,mandarin,locale,security.locked,security.pending]);
+  }, [testing,recording,activeRel,timeline,playback,flash,inputSource,mandarin,locale,security.locked,security.pending]);
 
   useEffect(()=>{
     if(recording.state==="active") playback.clear();
@@ -348,6 +368,13 @@ export default function App() {
       if(!pre.model_configured){
         setSettingsTab("ai");setShowSettings(true);flash(pre.message);return;
       }
+      if(pre.mode==="online"){
+        const status=await invoke<{ready:boolean}>("privacy_status").catch(()=>null);
+        if(!status?.ready){
+          setSettingsTab("security");setShowSettings(true);
+          flash(en?"Connect Vault in Security before generating. No text sent.":"请先安装或连接 Vault 并检测服务。未发送原文。");return;
+        }
+      }
       if(docRef.current!==requestedDoc || ((sources.epoch.current!==sourceEpoch || sources.revision.current!==revision)))return;
       const cmd={notes:"ai_generate_notes",questions:"ai_generate_questions",checklist:"ai_generate_checklist",summary:"ai_generate_summary"}[kind];
       const r=await invoke<{section:string;content:string;count:number;engine:string}>(cmd,{
@@ -359,7 +386,7 @@ export default function App() {
       if(!questionText(contentRef.current).startsWith(questionText(original)) || extractSection(original,r.section)!==extractSection(contentRef.current,r.section)){
         flash(en?"Transcript changed. Generate again.":"原文已变化，请重新生成。");return;
       }
-      if(pre.mode==="online" && r.engine!=="online" && extractSection(original,r.section).trim()){
+      if(pre.mode==="online" && r.engine!=="online"){
         flash(en?"Online response unusable. Previous result kept.":"未获得有效在线结果，已保留原内容。");
         setCopilot(true);return;
       }
@@ -373,7 +400,7 @@ export default function App() {
       }
       setDirty(true);
       const engine=r.engine==="online"?(en?"Redacted online":"在线模型 · 已脱敏"):
-        pre.mode==="rules"?(en?"Local rules":"本地规则"):(en?"Online result unavailable · Local fallback":"未获得有效在线结果 · 已用本地规则");
+        (en?"Local rules":"本地规则");
       flash((kind==="checklist"?(en?"Highlights & actions":"要点与行动"):T(r.section))+" · "+r.count+" · "+engine);
     }catch(e){reportRequestError(e);}finally{generating.current=false;setBusy("");}
   }, [flash,reportRequestError,locale,recording.state,recording.confirmed,savingAudio,pending,sources]);
@@ -393,6 +420,13 @@ export default function App() {
     window.addEventListener("keydown", onKey); return () => window.removeEventListener("keydown", onKey);
   }, [save, toggleRecord, openFile]);
 
+  // Continuous ASR can indefinitely postpone an edit debounce.
+  useEffect(()=>{
+    if(!activeRel||recording.state!=="active")return;
+    const id=setInterval(()=>{void invoke("draft_save",{key:activeRel,content:contentRef.current})
+      .catch(()=>setSaveError("录音草稿保存失败，请检查磁盘空间"));},10000);
+    return ()=>clearInterval(id);
+  },[activeRel,recording.state]);
   // 自动保存草稿（防抖 800ms），异常关闭后可恢复。
   useEffect(() => {
     if (!activeRel || !dirty) return;
@@ -413,16 +447,6 @@ export default function App() {
       flash(`${T("导出")} ${ext.toUpperCase()}`);
     } catch (e) { flash(String(e)); }
   }, [activeRel, flash]);
-
-  function onPreviewMouseUp() {
-    const s = window.getSelection();
-    const text = s?.toString().trim();
-    if (text && text.length > 0 && text.length < 200) {
-      const range = s!.getRangeAt(0); const r = range.getBoundingClientRect();
-      setSel({ x: r.left, y: r.bottom + 6, text });
-    } else setSel(null);
-  }
-  async function addSensitive() { if (!sel) return; try { await invoke("vault_add_sensitive_term", { term: sel.text, category: "note-global" }); flash(T("已加入敏感词库")); } catch (e) { reportRequestError(e); } setSel(null); }
 
   const changeTheme = useCallback((patch: Partial<Theme>) => {
     setTheme((prev) => { if (!prev) return prev; const next = { ...prev, ...patch }; applyTheme(next); void saveTheme(next as ThemeConfig); return next; });
@@ -461,7 +485,7 @@ export default function App() {
       { label: T("导出 PDF…"), run: () => void exportAs("pdf") },
       { label: T("导出 Word…"), run: () => void exportAs("word") },
       { label: T("导出 HTML…"), run: () => void exportAs("html") },
-      { label: T("在 Obsidian 中打开"), run: () => void invoke("obsidian_open", { vault: null, file: activeRel }) },
+      { label: T("在 Obsidian 中打开"), run: () => void (activeRel?invoke<string|null>("note_open_obsidian",{rel:activeRel}).then(folder=>{if(folder)flash((locale==="en"?"Open as an Obsidian vault: ":"请在 Obsidian 中将此目录作为仓库打开：")+folder)}):invoke<string>("obsidian_open",{vault:null,file:null})).catch(e=>flash(String(e))) },
     ],
     编辑: [{ label: T("撤销"), run: () => document.execCommand("undo") }, { label: T("重做"), run: () => document.execCommand("redo") }],
     视图: [
@@ -474,7 +498,8 @@ export default function App() {
       { label: `${T("命令面板")}  ⌘K`, run: () => setShowPalette(true) },
     ],
     插入: [
-      { label: locale==="en"?"Extract highlights":"提炼要点", run: () => void aiGenerate("checklist") },
+      { label: locale==="en"?"Checklist":"清单", run: () => void aiGenerate("checklist") },
+      { label: locale==="en"?"Generate notes":"笔记", run:()=>void aiGenerate("notes") },
       { label: T("AI推荐提问"), run: () => void aiGenerate("questions") },
       { label: T("全文内容摘要"), run: () => void aiGenerate("summary") },
     ],
@@ -488,7 +513,7 @@ export default function App() {
       { label: T("停止录音"), run: () => void stopRecord() },
       { label: T("设置"), run: () => setShowSettings(true) },
     ],
-    帮助: [{ label: T("关于 CheersAI Note"), run: () => setShowAbout(true) }, { label: T("隐私协议"), run: () => setShowPrivacy(true) }],
+    帮助: [{ label: locale==="en" ? "Help & feedback" : "帮助与反馈", run: () => setShowFeedback(true) }, { label: T("关于 CheersAI Note"), run: () => setShowAbout(true) }, { label: T("隐私协议"), run: () => setShowPrivacy(true) }],
   };
 
   const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
@@ -497,7 +522,7 @@ export default function App() {
     <I18nContext.Provider value={i18n}>
     <div className="app-shell">
       <header className="titlebar">
-        <div className="brand-mini" title="CheersAI Note"><img src={logoUrl} alt="CheersAI Note" /></div>
+        <div className="brand-mini" title="CheersAI Note"><img src={logoUrl} alt="CheersAI Note" width="29" height="29" onError={e=>{e.currentTarget.hidden=true}}/><span>CheersAI Note</span></div>
         <span className="topbar-slogan"><span>{T("不止安心地记录")}</span><span>{T("更能智慧地提问")}</span></span>
         <nav className="menubar" aria-label={locale==="en"?"Main menu":"主菜单"} onKeyDown={e=>{if(e.key==="Escape"){e.currentTarget.querySelector<HTMLElement>('[aria-expanded=true]')?.focus();setMenuOpen(null);}}} onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))setMenuOpen(null);}} onMouseLeave={() => setMenuOpen(null)}>
           {Object.keys(menus).map((name) => {
@@ -510,16 +535,27 @@ export default function App() {
             );
           })}
         </nav>
-        <div className="titlebar-actions"><button className="icon-btn" title={T("命令面板")} onClick={() => setShowPalette(true)}><Command aria-hidden="true"/>K</button></div>
+        <div className="titlebar-actions">
+          <Notices en={locale==="en"} errors={[saveError,recording.error,timeline.error,playback.error].filter(Boolean).map(e=>message(e,locale))}
+            warnings={[...recording.quality,...(recording.autoPaused&&recording.state==="paused"?[locale==="en"?"Recording paused. Resume manually.":"已达到连续录音时长，点击继续录音。"]:[])].map(e=>message(e,locale))}
+            toast={toast?message(T(toast),locale):""} go={dest=>{
+              if(dest==="sound"){document.querySelector<HTMLButtonElement>(".rc-source>button")?.click();return;}
+              setSettingsTab(dest as SettingsTab);setShowSettings(true);
+            }}/>
+          <button className="icon-btn" title={T("命令面板")} onClick={() => setShowPalette(true)}><Command aria-hidden="true"/>K</button></div>
       </header>
 
       {/* 播放条（Pear Note 风格）：录音状态 + 停止 + 拖动播放 */}
       <div className="playbar" role="group" aria-label={locale==="en"?"Audio":"音频控制"}>
         {security.locked&&<button data-unlock onClick={()=>{setSettingsTab("security");setShowSettings(true);}}><LockKeyhole aria-hidden="true"/>{locale==="en"?"Recordings locked":"录音已锁定"}</button>}
-        <select aria-label={T("录音来源")} title={T("请先取得录音同意")} disabled={recording.state!=="idle" || savingAudio} value={inputSource} onChange={e=>setInputSource(e.target.value as Source)}>
-          <option value="mix">{T("系统声 + 麦克风")}</option><option value="mic">{T("仅麦克风")}</option><option value="system">{T("仅系统声")}</option>
-        </select>
-        <button disabled={interrupted || security.pending || savingAudio || !!pending || timeline.loading || timeline.working || (recording.state!=="idle" && !canStop)} className={"playbar-rec" + (recording.state === "active" || recording.state === "paused" ? " active" : "")} onClick={() => void toggleRecord()} title={recording.state === "active" ? T("暂停") : recording.state === "paused" ? T("继续") : T("录音")}>
+        <Pop style="rc-source" label={locale==="en"?"Recording input":"录音来源"} icon={<><Mic size={15}/>{inputSource==="mix"?(locale==="en"?"Both":"双路录音"):sourceNames[inputSource]} ▾</>}>
+          <strong>{locale==="en"?"Record from":"录音来源"}</strong>
+          {(["mic","system","mix"] as const).map((src,i)=><button key={src} disabled={testing||recording.state!=="idle"||savingAudio}
+            aria-pressed={inputSource===src} onClick={()=>setInputSource(src)}>
+            {(locale==="en"?["In person · Mic","Playback · System","Call · System + Mic"]:["现场交流 · 麦克风","播放课程 · 系统声","线上会议 · 系统声 + 麦克风"])[i]}</button>)}
+          <InputCheck key={inputSource} source={inputSource} en={locale==="en"} busy={recording.state!=="idle"||savingAudio} testing={testing} setTesting={setTesting}/>
+        </Pop>
+        <button disabled={testing || interrupted || security.pending || savingAudio || !!pending || timeline.loading || timeline.working || (recording.state!=="idle" && !canStop)} className={"playbar-rec" + (recording.state === "active" || recording.state === "paused" ? " active" : "")} onClick={() => void toggleRecord()} title={recording.state === "active" ? T("暂停") : recording.state === "paused" ? T("继续") : T("录音")}>
           {recording.state==="active"?<Pause/>:recording.state==="paused"?<Play/>:<Mic/>}
         </button>
         <button className="icon-btn" disabled={savingAudio || (!canStop && !pending)} onClick={() => void stopRecord()} title={T("停止录音")}>{(pending || interrupted) && !savingAudio ? T("重试保存") : <Square fill="currentColor"/>}</button>
@@ -533,17 +569,17 @@ export default function App() {
             {[0.75, 1, 1.25, 1.5, 2].map((v) => <option key={v} value={v}>{v}×</option>)}
           </select>
         </label>
-        {!!timeline.data.durationMs && recording.state==="idle" && <>
-          <select aria-label={T("音轨")} disabled={timeline.working} value={timeline.source} onChange={e=>void timeline.load(timeline.data,e.target.value as Source)}>
-            {timeline.data.tracks.map(t=><option key={t.source} value={t.source}>{sourceNames[t.source]}</option>)}
-          </select>
-          <button onClick={()=>timeline.setExpanded(!timeline.expanded)} aria-expanded={timeline.expanded}><AudioLines aria-hidden="true"/>{T("分段")}</button>
-          <button disabled={timeline.working || playback.position<=0 || playback.position>=playback.duration} onClick={()=>void timeline.changeCuts([...timeline.data.cuts,Math.round(playback.position*1000)])}><Scissors aria-hidden="true"/>{T("在此切分")}</button>
-          <button disabled={timeline.working} onClick={()=>void timeline.identify()}><Users aria-hidden="true"/>{T(timeline.working?"处理中…":"区分说话人")}</button>
-          <button disabled={exporting||security.pending} onClick={()=>setConfirmExport(true)} title={T("导出当前音轨为未加密的 WAV 文件")}><Download aria-hidden="true"/>{T("导出 WAV")}</button>
-        </>}
+        {recording.limit>0 && (recording.state==="active"||recording.state==="paused") && <span className="rc-pause">{recording.autoPaused?(locale==="en"?"Paused · press play to resume":"已暂停 · 点击继续"):(locale==="en"?"Session limit ":"单次上限 ")+mmss(recording.limit)}</span>}
+        {!!timeline.data.durationMs && recording.state==="idle" && <Pop label={locale==="en"?"Audio tools":"音频工具"} icon={<><AudioLines/>{locale==="en"?"Audio tools":"音频工具"} ▾</>}>
+          <strong>{locale==="en"?"Playback & export track":"回听与导出音轨"}</strong>
+          {timeline.data.tracks.map(t=><button key={t.source} disabled={timeline.working} aria-pressed={timeline.source===t.source} onClick={()=>void timeline.load(timeline.data,t.source)}>{sourceNames[t.source]}</button>)}
+          <hr/>
+          <button data-end onClick={()=>timeline.setExpanded(!timeline.expanded)} aria-expanded={timeline.expanded}><AudioLines aria-hidden="true"/>{T("分段")}</button>
+          <button data-end disabled={timeline.working || playback.position<=0 || playback.position>=playback.duration} onClick={()=>void timeline.changeCuts([...timeline.data.cuts,Math.round(playback.position*1000)])}><Scissors aria-hidden="true"/>{T("在此切分")}</button>
+          <button data-end disabled={timeline.working} onClick={()=>void timeline.identify()}><Users aria-hidden="true"/>{timeline.working?T("处理中…"):locale==="en"?"Identify speakers":"区分发言"}</button>
+          <button data-end disabled={exporting||security.pending} onClick={()=>setConfirmExport(true)} title={T("导出当前音轨为未加密的 WAV 文件")}><Download aria-hidden="true"/>{locale==="en"?"Export WAV":"导出音频"}</button>
+        </Pop>}
         {(savingAudio || timeline.loading) && <span>{T(savingAudio?"保存中…":"加载中…")}</span>}
-        {[saveError,recording.error,...recording.quality,timeline.error,playback.error].filter(Boolean).map((err,i)=><Notice key={i} feedback={{text:message(err,locale),kind:"error"}}/>)}
       </div>
       {!!playback.duration && <AudioPane expanded={timeline.expanded} toggle={()=>timeline.setExpanded(!timeline.expanded)} en={locale==="en"}>
         <Regions timeline={timeline.data} source={timeline.source} play={playback.playFrom} turns={timeline.turns} changeCuts={timeline.changeCuts}/>
@@ -556,9 +592,9 @@ export default function App() {
         <Tool icon={Save} style={bs} label={i18n.t("save")} dirty={dirty} run={()=>void save()}/>
         <span className="toolbar-sep" />
         <Tool icon={MessagesSquare} style={bs} label={i18n.t("ask")} disabled={!!busy} run={()=>void aiGenerate("questions")}/>
-        <Tool icon={ListChecks} style={bs} label={locale==="en"?"Highlights":"提炼要点"} disabled={!!busy} run={()=>void aiGenerate("checklist")}
+        <Tool icon={ListChecks} style={bs} label={locale==="en"?"Checklist":"清单"} disabled={!!busy} run={()=>void aiGenerate("checklist")}
           tip={locale==="en"?"Extract highlights without changing the transcript":"提炼要点与行动，保留原话"}/>
-        <Tool icon={NotebookPen} style={bs} label={locale==="en"?"Generate notes":"生成笔记"} disabled={!!busy} run={()=>void aiGenerate("notes")}/>
+        <Tool icon={NotebookPen} style={bs} label={locale==="en"?"Generate notes":"笔记"} tip={locale==="en"?"Generate structured notes":"按所选技能生成主题笔记"} disabled={!!busy} run={()=>void aiGenerate("notes")}/>
         <Tool icon={AlignLeft} style={bs} label={i18n.t("summary")} disabled={!!busy} run={()=>void aiGenerate("summary")}/>
         <span className="toolbar-spacer" />
         <button onClick={()=>setCopilot(!copilot)} aria-expanded={copilot}><PanelRight aria-hidden="true"/>{locale==="en"?"Copilot":"副驾"}</button>
@@ -574,8 +610,13 @@ export default function App() {
       <main className="main">
         {sidebarOpen && (
           <aside className="sidebar" id="note-library" style={{width:effectiveWidth}}>
+            <FirstSteps en={locale==="en"} signedIn={loginState.kind==="authenticated"} revision={storageRevision}
+              files={()=>{setSettingsTab("files");setShowSettings(true);}}
+              plugins={()=>{setSettingsTab("plugins");setShowSettings(true);}}
+              login={()=>setShowLogin(true)}/>
             <FileTree
               dirty={dirty}
+              archiveBusy={security.pending||timeline.working||timeline.loading||exporting||playback.playing}
               blocked={recording.state!=="idle"?(locale==="en"?"Stop recording first.":"请先停止录音。"):
                 pending||savingAudio?(locale==="en"?"Finish saving the recording first.":"请先完成录音保存。"):
                 sources.dirty?(locale==="en"?"Save question references first.":"请先保存副驾中的提问资料。"):
@@ -595,8 +636,8 @@ export default function App() {
               onOpen={(rel) => void openNote(rel)} onChanged={() => void refresh()} flash={flash}
               onClose={() => setSidebarOpen(false)}
               onSettings={() => setShowSettings(true)}
-              onLogin={() => { setShowLogin(true); void invoke<{ kind: string }>("login_state").then(setLoginState).catch(() => undefined); void invoke<string>("login_server_get").then(v=>setServerUrl(v??"")).catch(() => undefined); }}
-              loggedIn={loginState.kind === "authenticated"}
+              onLogin={()=>setShowLogin(true)}
+              loggedIn={loginState.kind === "authenticated"} accountName={loginState.display_name??undefined}
             />
             <div className="sidebar-resizer" role="separator" tabIndex={0} aria-orientation="vertical"
               aria-label={locale==="en"?"Library width":"文件栏宽度"} aria-controls="note-library" aria-valuemin={200} aria-valuemax={sidebarMax} aria-valuenow={effectiveWidth}
@@ -609,8 +650,8 @@ export default function App() {
               }}/>
           </aside>
         )}
-        <section className="editor-pane" onMouseUp={() => onPreviewMouseUp()}>
-          <Editor position={playback.playing?Math.floor(playback.position*10)*100:-1} en={locale==="en"} docId={activeRel ?? "new"} content={content} theme={theme} mode={viewMode} onChange={(v) => { contentRef.current=v; setContent(v); setDirty(true); }} lines={!security.locked && playback.duration ? timeline.data.blocks : undefined} onSeek={timeline.locate} />
+        <section className="editor-pane">
+          <Editor recording={recording.state!=="idle"} onThemeChange={changeTheme} position={playback.playing?Math.floor(playback.position*10)*100:-1} en={locale==="en"} docId={activeRel ?? "new"} content={content} theme={theme} mode={viewMode} onChange={(v) => { contentRef.current=v; setContent(v); setDirty(true); }} lines={!security.locked && playback.duration ? timeline.data.blocks : undefined} onSeek={timeline.locate} />
         </section>
         {copilot && <Copilot onQuestion={onQuestion} key={activeRel} content={content}
           evidence={sources.valid?sources.saved.evidence:undefined}
@@ -656,7 +697,7 @@ export default function App() {
       {askNew && <Prompt title={T("新建笔记")} initial={T("新笔记")} onOk={(t) => void createNote(t)} onCancel={() => setAskNew(false)} />}
 
       {showPalette && <CommandPalette close={()=>setShowPalette(false)} items={[
-        ...(["questions","checklist","notes","summary"] as const).map((kind,i)=>({id:"generate "+kind,label:(locale==="en"?["Ask","Highlights","Generate notes","Summary"]:["智能提问","提炼要点","生成笔记","全文摘要"])[i],run:()=>void aiGenerate(kind)})),
+        ...(["questions","checklist","notes","summary"] as const).map((kind,i)=>({id:"generate "+kind,label:(locale==="en"?["Ask","Checklist","Generate notes","Summary"]:["智能提问","清单","笔记","全文摘要"])[i],run:()=>void aiGenerate(kind)})),
         {id:"new note",label:"新建笔记",shortcut:"⌘N",run:()=>setAskNew(true)},
         {id:"open file",label:"打开文件",shortcut:"⌘O",run:()=>void openFile()},
         {id:"save",label:"保存",shortcut:"⌘S",run:()=>void save()},
@@ -674,13 +715,18 @@ export default function App() {
             <button className="primary" onClick={()=>void exportVoice()}>{locale==="en"?"Save WAV copy":"保存 WAV 副本"}</button></div>
         </div>
       </div>}
-      <SettingsModal updates={updates} dirty={dirty||sources.dirty||!!busy} sources={sources} security={security} blocked={recording.state!=="idle"||!!pending||savingAudio||timeline.loading||timeline.working||exporting} open={showSettings} onClose={() => setShowSettings(false)} theme={theme} changeTheme={changeTheme} flash={flash} viewMode={viewMode} setViewMode={setViewMode} initialTab={settingsTab} locale={locale} changeLocale={changeLocale} />
+      <SettingsModal storageChanged={reset=>{
+        setStorageRevision(v=>v+1);
+        if(reset){setActiveRel(null);setAbsPath("");setDirty(false);setContent(MEETING_TEMPLATE);contentRef.current=MEETING_TEMPLATE;void refresh();}
+      }} account={loginState} onManage={()=>{setShowSettings(false);setShowLogin(true);}} updates={updates} dirty={dirty||sources.dirty||!!busy} sources={sources} security={security} blocked={recording.state!=="idle"||!!pending||savingAudio||timeline.loading||timeline.working||exporting} open={showSettings} onClose={() => setShowSettings(false)} theme={theme} changeTheme={changeTheme} flash={flash} viewMode={viewMode} setViewMode={setViewMode} initialTab={settingsTab} locale={locale} changeLocale={changeLocale} />
 
+      {showFeedback && <FeedbackDialog en={locale==="en"} close={() => setShowFeedback(false)} />}
       {showAbout && (
         <div className="modal" onClick={() => setShowAbout(false)}>
           <div className="modal-box about-box" onClick={(e) => e.stopPropagation()}>
             <div className="modal-head"><h2>{T("关于")}</h2><button className="icon-btn" onClick={() => setShowAbout(false)} aria-label={locale==="en"?"Close":"关闭"}><X/></button></div>
             <About />
+            <FeedbackButton en={locale==="en"} />
             <div className="modal-subhead"><h3>{T("隐私政策")}</h3></div>
             <div className="privacy-summary">{(locale==="en"?PRIVACY_SUMMARY_EN:PRIVACY_SUMMARY).map((r) => <div key={r.item}><strong>{r.item}</strong>{locale==="en"?": ":"："}{r.collected} — {r.detail}</div>)}</div>
             <PolicyPreview text={locale==="en"?PRIVACY_FULL_EN:PRIVACY_FULL}/>
@@ -688,17 +734,7 @@ export default function App() {
         </div>
       )}
 
-      {showLogin && (
-        <div className="modal" onClick={() => setShowLogin(false)}>
-          <div className="modal-box" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-head"><h2>{T("登录")}</h2><button className="icon-btn" onClick={() => setShowLogin(false)} aria-label={locale==="en"?"Close":"关闭"}><X/></button></div>
-            <p className="muted">{T("不登录也能使用全部本地功能。")}</p>
-            <fieldset><legend>{T("服务端地址")}</legend><label>{T("地址")} <input value={serverUrl} placeholder="https://your-server" onChange={(e) => setServerUrl(e.target.value)} /></label><button onClick={() => void invoke("login_server_set", { url: serverUrl }).then(() => flash("已保存")).catch((e) => flash(String(e)))}>{T("保存")}</button></fieldset>
-            <fieldset><legend>{T("微信扫码登录")}</legend><button onClick={() => void invoke<string>("login_wechat_qr").then((qr) => { setLoginState({ kind: "qr_pending", qr_content: qr }); flash(T("请用微信扫码")); }).catch((e) => flash(String(e)))}>{T("获取二维码")}</button>{loginState.qr_content && <div className="qr-box">{loginState.qr_content}</div>}<button onClick={() => void invoke<{ kind: string }>("login_wechat_poll").then((st) => { setLoginState(st); flash(st.kind === "authenticated" ? T("已登录") : T("等待确认")); }).catch((e) => flash(String(e)))}>{T("确认登录")}</button></fieldset>
-            <p className="muted">{T("GitHub、手机号：后续支持")}</p>
-          </div>
-        </div>
-      )}
+      {showLogin && <LoginPanel en={locale==="en"} onState={setLoginState} onClose={()=>setShowLogin(false)}/>}
 
       {showPrivacy && (
         <div className="modal" onClick={() => setShowPrivacy(false)}>
@@ -710,14 +746,6 @@ export default function App() {
         </div>
       )}
 
-      {sel && (
-        <div className="sel-pop" style={{ left: sel.x, top: sel.y }}>
-          <button onClick={() => { void navigator.clipboard.writeText(sel.text); flash(T("已复制")); setSel(null); }}>{T("复制")}</button>
-          <button onClick={() => void addSensitive()}>{T("加入敏感词库")}</button>
-        </div>
-      )}
-
-      {toast && <div className="toast"><Notice feedback={{kind:/失败|无效|无法|错误|未获得|未配置|未就绪|必须|error|failed|unavailable/i.test(toast)?"error":"info",text:message(T(toast),locale)}}/></div>}
     </div>
     </I18nContext.Provider>
   );
@@ -748,8 +776,9 @@ function FontPicker({ label, value, fonts, onChange }: { label: string; value: s
 }
 
 type SettingsTab="security" | "about" | "appearance" | "editor" | "files" | "hotkeys" | "plugins" | "skills" | "ai";
-function SettingsModal({ updates,dirty,sources,security,blocked,open, onClose, theme, changeTheme, flash, viewMode, setViewMode, initialTab, locale, changeLocale }: SecurityProps & {
-  updates:Updates;dirty:boolean;
+function SettingsModal({ storageChanged,account,onManage,updates,dirty,sources,security,blocked,open, onClose, theme, changeTheme, flash, viewMode, setViewMode, initialTab, locale, changeLocale }: SecurityProps & {
+  account:Account;onManage:()=>void;updates:Updates;dirty:boolean;
+  storageChanged:(reset:boolean)=>void;
   sources:ReturnType<typeof useSources>;
   open: boolean; onClose: () => void; theme: Theme; changeTheme: (p: Partial<Theme>) => void; flash: (m: string) => void; viewMode: ViewMode; setViewMode: (m: ViewMode) => void; initialTab?: SettingsTab; locale: Locale; changeLocale: (l: Locale) => void;
 }) {
@@ -757,11 +786,36 @@ function SettingsModal({ updates,dirty,sources,security,blocked,open, onClose, t
   const tab=selectedTab??initialTab??"appearance";
   useEffect(()=>{if(!open)setTab(undefined);},[open]);
   const [components, setComponents] = useState<{ id: string; label: string; installed: boolean; reason: string | null }[]>([]);
+  const [result,setResult]=useState("");
+  const [problem,setProblem]=useState("");
+  const [checking,setChecking]=useState(false);
+  const en=locale==="en";
+  async function runCheck(change?: "vault"|"audio"|"local", value?:string) {
+    setProblem("");setResult("");setChecking(true);
+    try {
+      if(change==="local"){
+        setComponents(await invoke<typeof components>("component_set_local_root",{dir:value??localRoot}));
+        setResult(en?"Resource preference saved. Check each component below.":"资源路径已保存，请核对各组件状态。");
+        return;
+      }
+      if(change==="vault") {
+        if(dirty||blocked) throw Error(en?"Save your work and stop recording first.":"请先保存修改并结束录音或当前任务。");
+        setVault(await invoke<string>("vault_set",{dir:value??vault}));
+        storageChanged(true);
+      }
+      if(change==="audio") await invoke("audio_dir_set",{dir:value??audio});
+      const [notes,clips]=await invoke<string[]>("check_storage");
+      storageChanged(false);
+      setResult((en?"Saved folders passed read/write checks":"当前生效目录读写正常")+"\n"+notes+"\n"+clips);
+    } catch(e){setProblem(String(e));}
+    finally{setChecking(false);}
+  }
+  useEffect(()=>{setResult("");setProblem("");},[open,tab]);
   const [localRoot, setLocalRoot] = useState("");
   const [vault, setVault] = useState("");
   const [audio, setAudio] = useState("");
   const [fonts, setFonts] = useState<string[]>([]);
-  const [loginKind, setLoginKind] = useState("anonymous");
+
   const [pos, setPos] = useState({ x: 0, y: 0 });
   const i18n = useI18n();
   const T = (zh: string) => i18n.tr(zh);
@@ -783,11 +837,11 @@ function SettingsModal({ updates,dirty,sources,security,blocked,open, onClose, t
     if (tab === "plugins" || tab === "files") {
       void invoke<typeof components>("component_list").then(setComponents).catch(() => undefined);
       void invoke<string | null>("component_local_root").then((v) => setLocalRoot(v ?? "")).catch(() => undefined);
-      void invoke<string>("vault_path").then(setVault).catch(() => undefined);
-      void invoke<string | null>("audio_dir_get").then((v) => setAudio(v ?? "")).catch(() => undefined);
+      void invoke<string>("vault_path").then(setVault).catch(e => setProblem(String(e)));
+      void invoke<string | null>("audio_dir_get").then((v) => setAudio(v ?? "")).catch(e => setProblem(String(e)));
     }
     if (tab === "appearance") { void invoke<string[]>("list_fonts").then(v=>setFonts(v??[])).catch(() => setFonts([])); }
-    if (tab === "about") { void invoke<{ kind: string }>("login_state").then((s) => setLoginKind(s.kind)).catch(() => undefined); }
+
   }, [open, tab]);
 
   if (!open) return null;
@@ -796,10 +850,8 @@ function SettingsModal({ updates,dirty,sources,security,blocked,open, onClose, t
   async function pick(target: "local" | "vault" | "audio") {
     const p = await openDialog({ directory: true, multiple: false }); if (!p) return;
     if (target === "local") setLocalRoot(p); else if (target === "vault") setVault(p); else setAudio(p);
+    await runCheck(target,p);
   }
-  async function applyLocal() { try { await invoke("component_set_local_root", { dir: localRoot }); setComponents(await invoke<typeof components>("component_list")); flash(T("已应用本地资源")); } catch (e) { flash(String(e)); } }
-  async function applyVault() { try { const p = await invoke<string>("vault_set", { dir: vault }); flash(T("已切换笔记存储目录：") + p); } catch (e) { flash(String(e)); } }
-
   function startDrag(e: React.MouseEvent) {
     e.preventDefault();
     const sx = e.clientX - pos.x, sy = e.clientY - pos.y;
@@ -816,6 +868,9 @@ function SettingsModal({ updates,dirty,sources,security,blocked,open, onClose, t
         </aside>
         <section className="settings-content" key={tab}>
           <div className="settings-head" onMouseDown={startDrag}><h2>{settingsI18n(tabs.find(([id]) => id === tab)?.[1] ?? "")}</h2><button className="icon-btn" onMouseDown={(e)=>e.stopPropagation()} onClick={onClose} aria-label={locale==="en"?"Close":"关闭"}><X/></button></div>
+          {(tab==="files"||tab==="plugins") && <div className="setup-hint" role="status">
+            {checking?(en?"Checking…":"检查中…"):problem?<span className="setup-error">{problem}</span>:result}
+          </div>}
           {tab==="security" && <RecordingSecurity security={security} blocked={blocked} en={locale==="en"}/>}
           {tab === "about" && (
             <div className="settings-group about-settings">
@@ -824,8 +879,8 @@ function SettingsModal({ updates,dirty,sources,security,blocked,open, onClose, t
               <div className="setting-row"><div><div className="setting-title">{T("版本")}</div><div className="muted">CheersAI Note v{config.version}</div></div></div>
               <div className="setting-row"><div><div className="setting-title">{T("语言")}</div><div className="muted">{T("更改界面语言。")}</div></div>
                 <select aria-label={T("语言")} value={locale} onChange={(e) => changeLocale(e.target.value as Locale)}>{LOCALES.map((l) => <option key={l.id} value={l.id}>{locale === "en" ? (l.id === "zh-CN" ? "Chinese (Simplified)" : "English") : l.label}</option>)}</select></div>
-              <div className="setting-row"><div><div className="setting-title">{T("你的账户")}</div><div className="muted">{loginKind === "authenticated" ? T("已登录") : T("未登录（本地功能不受影响）")}</div></div><button onClick={() => flash(T("在左下角登录按钮处登录"))}>{T("管理")}</button></div>
-              <div className="setting-row"><div><div className="setting-title">{T("获取帮助")}</div><div className="muted">{T("查看使用帮助与文档。")}</div></div><button onClick={() => flash(T("帮助文档：见项目 README"))}>{T("打开")}</button></div>
+              <div className="setting-row"><div><div className="setting-title">{T("你的账户")}</div><div className="muted">{account.kind === "authenticated" ? (account.display_name || T("已登录")) : T("未登录（本地功能不受影响）")}</div></div><button onClick={onManage}>{T("管理")}</button></div>
+              <div className="setting-row"><div><div className="setting-title">{T("获取帮助")}</div><div className="muted">{en ? "Submit feedback or contact us on WeChat." : "提交反馈，或通过微信联系我们。"}</div></div><FeedbackButton en={en} /></div>
               <div className="setting-row"><div><div className="setting-title">{T("清空缓存")}</div><div className="muted">{T("清理草稿与临时缓存（不影响笔记）。")}</div></div><button onClick={() => void invoke("draft_clear_all").then(() => flash(T("已清理缓存"))).catch(() => flash(T("清理失败")))}>{T("清理")}</button></div>
             </div>
           )}
@@ -849,11 +904,14 @@ function SettingsModal({ updates,dirty,sources,security,blocked,open, onClose, t
             </div>}
           {tab === "files" && (
             <div className="settings-group">
-              <label>{T("笔记存储目录")} <input value={vault} onChange={(e) => setVault(e.target.value)} /></label>
-              <div className="row-buttons"><button onClick={() => void pick("vault")}>{T("选择…")}</button><button onClick={() => void applyVault()}>{T("应用（不迁移旧文件）")}</button></div>
-              <label>{T("录音目录")} <input value={audio} placeholder={T("默认：笔记存储目录/assets")} onChange={(e) => setAudio(e.target.value)} /></label>
-              <div className="row-buttons"><button onClick={() => void pick("audio")}>{T("选择…")}</button><button onClick={() => void invoke("audio_dir_set", { dir: audio }).then(() => flash(T("录音目录已保存"))).catch((e) => flash(String(e)))}>{T("应用")}</button></div>
-              <button onClick={() => void invoke("obsidian_open", { vault: null, file: null }).then(() => flash(T("已尝试调起 Obsidian"))).catch((e) => flash(String(e)))}>{T("在 Obsidian 中打开")}</button>
+              <p className="setup-hint">{en?"Defaults to Documents/CheersAI Note. Selections apply immediately. Typed paths validate on blur. Switching does not move files.":"默认保存到「文档/CheersAI Note」。选择目录立即生效，手输路径在离开输入框时验证。切换目录不会移动旧笔记。"}</p>
+              <label>{T("笔记存储目录")} <input value={vault} disabled={checking||blocked} onChange={(e) => setVault(e.target.value)} onFocus={e=>e.currentTarget.dataset.initial=e.currentTarget.value} onBlur={e=>{if(e.currentTarget.dataset.initial!==e.target.value)void runCheck("vault",e.target.value)}} /></label>
+              <div className="row-buttons"><button disabled={checking||blocked} onClick={() => void pick("vault")}>{T("选择…")}</button></div>
+              <label>{T("录音目录")} <input value={audio} placeholder={T("默认：笔记存储目录/assets/recordings")} disabled={checking||blocked} onChange={(e) => setAudio(e.target.value)} onFocus={e=>e.currentTarget.dataset.initial=e.currentTarget.value} onBlur={e=>{if(e.currentTarget.dataset.initial!==e.target.value)void runCheck("audio",e.target.value)}} /></label>
+              <div className="row-buttons"><button disabled={checking||blocked} onClick={() => void pick("audio")}>{T("选择…")}</button></div>
+              <p className="setup-hint">{en?"Clear to use assets/recordings under Notes. Check tests saved paths with a temporary file.":"清空后离开输入框，恢复到笔记目录下的 assets/recordings。检查目录时会读写并删除临时文件。"}</p>
+              <button disabled={checking} onClick={()=>void runCheck()}>{en?"Check saved folders":"检查已保存目录"}</button>
+              <button onClick={() => void invoke("obsidian_open", { vault: null, file: null }).then(r=>setResult(r==="download"?(en?"Obsidian not found. Download page opened.":"未检测到 Obsidian，已打开下载页。"):(en?"Launch request sent to Obsidian.":"已向系统发出 Obsidian 启动请求。"))).catch((e) => flash(String(e)))}>{T("在 Obsidian 中打开")}</button>
             </div>
           )}
           {tab === "hotkeys" && <div className="settings-group"><ul className="hotkey-list">
@@ -865,9 +923,17 @@ function SettingsModal({ updates,dirty,sources,security,blocked,open, onClose, t
           </ul></div>}
           {tab === "plugins" && (
             <div className="settings-group">
+              <p className="setup-hint">{en?"Only transcription needs a speech pack. Leave the folder blank for automatic detection.":"仅录音转写需要语音包。资源目录留空时自动查找。"}</p>
+              <div className="row-buttons"><GuideLink name="speech">{en?"Download speech pack · 169 MiB":"下载语音包 · 169 MiB"}</GuideLink><GuideLink name="advanced">{en?"More components":"其他组件"}</GuideLink></div>
+              <details className="settings-help"><summary>{en?"How do I install and verify the speech pack?":"如何安装并验证语音包？"}</summary>
+                <ol><li>{en?"Download the portable ZIP for Windows, macOS or Linux.":"下载 Windows、macOS、Linux 共用的 ZIP 数据包。"}</li>
+                <li>{en?"Extract the ZIP and select the folder containing models or alignment-runtime.":"完整解压，点击「选择…」，选中包含 models 或 alignment-runtime 的文件夹。"}</li>
+                <li>{en?"Refresh component status and test the microphone. Grant microphone and system audio permissions when prompted. Advanced features require additional components.":"刷新组件状态，测试麦克风，按系统提示授权麦克风或系统声音。基础包不含整句复核、对齐和分轨运行时。"}</li></ol>
+                <small>SHA-256 · 547b096c661f2acf16d577392b02702e76e1e5881f9c7e869be96813d39e4150</small>
+              </details>
               {components.map((c) => <div key={c.id} className="component-row"><span className={"dot " + (c.installed ? "ok" : "off")} />{T(c.label)} — {c.installed ? T("已安装") : T("未安装")}{c.reason && <small className="muted">{reasonText(c.reason)}</small>}</div>)}
-              <label>{T("本地资源目录")} <input value={localRoot} onChange={(e) => setLocalRoot(e.target.value)} /></label>
-              <div className="row-buttons"><button onClick={() => void pick("local")}>{T("选择…")}</button><button onClick={() => void applyLocal()}>{T("应用")}</button><button onClick={() => void invoke<typeof components>("component_list").then(setComponents)}>{T("刷新")}</button></div>
+              <label>{T("本地资源目录")} <input value={localRoot} disabled={checking||blocked} onChange={(e) => setLocalRoot(e.target.value)} onFocus={e=>e.currentTarget.dataset.initial=e.currentTarget.value} onBlur={e=>{if(e.currentTarget.dataset.initial!==e.target.value)void runCheck("local",e.target.value)}} /></label>
+              <div className="row-buttons"><button disabled={checking||blocked} onClick={() => void pick("local")}>{T("选择…")}</button><button onClick={() => void invoke<typeof components>("component_list").then(setComponents)}>{T("刷新")}</button></div>
             </div>
           )}
           {tab==="skills" && <AgentSkills en={locale==="en"}/>}

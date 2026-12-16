@@ -1,4 +1,5 @@
 import { Fragment, useMemo, type ReactNode } from "react";
+import { continues, punctuate, questionEnd } from "./transcriptPunctuation";
 import { groupRows } from "./Reading";
 import { InlineMarkdown } from "./PolicyPreview";
 import type { Block } from "./useReplay";
@@ -11,8 +12,9 @@ function paragraphs(body:string, lines:Block[]) {
   // Match against the complete, untouched transcript before grouping or punctuating.
   const rows = groupRows(body,lines,true).flatMap(group=>group.rows);
   const groups:Row[][] = [];
-  for(const row of rows){
-    if(!row.text.trim())continue;
+  for(const source of rows){
+    if(!source.text.trim())continue;
+    const row={...source,text:punctuate(source.text.replace(/\r$/, ""),source.words)};
     const last=groups.at(-1);
     if(!last||pending.test(row.text.trim())||pending.test(last[0].text.trim()))groups.push([row]);
     else last.push(row);
@@ -23,14 +25,15 @@ function paragraphs(body:string, lines:Block[]) {
 function punctuation(row:Row,next?:Row) {
   const text = row.text.trim(), following = next?.text.trim() ?? "";
   if (!text || pending.test(text)) return "";
-  if (!/\p{Script=Han}/u.test(text)) return next && !/^[,.;?!，。！？]/.test(following) ? " " : "";
-  if (/[\p{P}\p{S}]$/u.test(text) || /^[，。！？；：、,.!?]/.test(following)) return "";
-  if (/(吗|么|呢|是不是|对不对|好不好)$/.test(text)) return "？";
+  if (/^[，。！？；：、,.!?;:…）】”’]/.test(following)) return "";
+  if (!/\p{Script=Han}/u.test(text)) return next && /[a-z]$/i.test(text) && /^[a-z]/i.test(following) ? " " : "";
+  if (/[\p{P}\p{S}]$/u.test(text)) return "";
+  if (questionEnd(text)) return "？";
   if (!next) return "。";
   const pause = row.block && next.block ? next.block.anchor.start_ms-row.block.anchor.end_ms : 0;
   if (row.block&&next.block&&row.block.speaker!==next.block.speaker)return "。";
+  if (continues(text,following) || /[的地得A-Za-z0-9]$/.test(text)) return "";
   if (pause>=900 || /^(接下来|另外|最后|第二点|第三点)/.test(following)) return "。";
-  if (/[的和与在把被对给A-Za-z0-9]$/.test(text) || /^[了的着过]/.test(following)) return "";
   return pause>=350 || text.length>=6 || /^(但是|所以|然后|不过)/.test(following) ? "，" : "";
 }
 

@@ -11,13 +11,16 @@ mod capture;
 mod checklist_skill;
 mod components;
 mod diarize;
+mod dictionary;
 mod export;
+mod feedback;
 mod grounded;
 mod ledger;
 mod login;
 mod notes;
 mod notes_meta;
 mod privacy;
+mod recording_policy;
 mod reference_store;
 mod references;
 mod replay;
@@ -114,11 +117,18 @@ pub fn run() {
         .on_page_load(|webview, payload| replay_uat::install(webview, payload.event()));
     builder
         .setup(|app| {
+            #[cfg(target_os = "windows")]
+            if let (Some(window), Some(icon)) =
+                (app.get_webview_window("main"), app.default_window_icon())
+            {
+                window.set_icon(icon.clone())?;
+            }
             privacy::initialize_recording(app.handle());
             let state = components::init(app.handle())?;
             app.manage(state);
             Ok(())
         })
+        .manage(login::Auth::default())
         .manage(privacy::PrivacyState::default())
         .manage(replay::ReplayState::default())
         .manage(capture::CaptureState::default())
@@ -149,10 +159,15 @@ pub fn run() {
             settings::model_install_capability,
             settings::model_route,
             settings::model_key_set,
-            settings::model_key_has,
             settings::model_test,
             settings::list_fonts,
-            settings::vault_add_sensitive_term,
+            dictionary::vault_add_sensitive_term,
+            feedback::submit_feedback,
+            dictionary::local_terms,
+            dictionary::remove_term,
+            dictionary::vault_terms,
+            dictionary::push_terms,
+            dictionary::resource_link,
             ledger::ai_ledger,
             agent_skills::agent_skills,
             settings::sensitivity_request,
@@ -161,6 +176,7 @@ pub fn run() {
             settings::question_list_add_model,
             settings::question_list_add_manual,
             notes::vault_path,
+            notes::check_storage,
             notes::vault_set,
             notes::note_tree,
             notes::note_new,
@@ -190,12 +206,12 @@ pub fn run() {
             export::export_html,
             export::export_word,
             export::export_pdf,
-            login::login_server_get,
-            login::login_server_set,
             login::login_state,
-            login::login_wechat_qr,
-            login::login_wechat_poll,
+            login::login_start,
+            login::login_cancel,
             login::login_logout,
+            login::login_profile,
+            login::login_update,
             references::reference_preview,
             reference_store::reference_config,
             ai::ai_generate_questions,
@@ -230,6 +246,7 @@ pub fn run() {
             replay::replay_master_rate,
             replay::replay_export_wav,
             capture::start_capture,
+            capture::probe_audio,
             capture::pause_capture,
             capture::stop_capture,
             workspace::record_block,

@@ -12,7 +12,7 @@
 .markdown-body table { display: block; overflow-x: auto; border-collapse: collapse; }
 .markdown-body :is(td, th) { border: 1px solid var(--border); padding: .25em .55em; }
 .reading-addendum .extracted .markdown-body { white-space: normal; }
-.reading-addendum .markdown-body :is(ul,ol) { padding-inline-start: 1.5em; }
+:is(.reading-addendum, [data-note-generated]) .markdown-body :is(ul,ol) { padding-inline-start: 1.5em; }
 .reading .transcript-paragraph { margin: .85em 0; text-wrap: wrap; }
 .reading .pending-question { border-inline-start: 3px solid var(--accent); padding-inline-start: .8em; }
 .transcript-paragraph .voice-link { cursor: pointer; }
@@ -20,4 +20,16 @@
   color: var(--accent);
   text-decoration: underline;
   text-underline-offset: .2em;
+}
+
+/* Keep wrapped lines under the quotation, including three-character labels. */
+.reading-group h3 span { display: inline-block; min-inline-size: 3ch; }
+:is(.reading-addendum .extracted, [data-note-generated]) .markdown-body li:has(> strong:first-child) {
+  padding-inline-start: 4.75em;
+}
+:is(.reading-addendum .extracted, [data-note-generated]) .markdown-body li > strong:first-child {
+  display: inline-block;
+  margin-inline-start: -4.75em;
+  inline-size: 4.5em;
+  font-weight: 700;
 }

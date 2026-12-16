@@ -1,0 +1,55 @@
+.modal.login-overlay { z-index: 120; place-items: center; padding: 0; }
+.modal-box.login-panel {
+  width: min(440px, 94vw);
+  padding: clamp(16px, 5vw, 26px);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+.login-panel .modal-head { gap: 12px; }
+.login-panel h2 { flex: 1; }
+.login-panel img { border-radius: var(--radius-sm); }
+.login-panel p { font-size: 13px; color: var(--muted); margin: 14px 0; }
+.login-panel button { display: flex; align-items: center; justify-content: center; gap: 10px; }
+.login-panel .login-plain { background: transparent; border: 0; padding: 6px; color: var(--muted); }
+.login-panel .login-plain:hover { color: var(--text); background: var(--surface); }
+.login-panel .login-method {
+  width: 100%; min-height: 48px; margin-top: 10px; padding: 10px 16px;
+  font-weight: 550; border-radius: var(--radius-md);
+}
+.login-method svg:first-child { color: var(--accent); }
+.login-method svg:last-child { margin-left: auto; color: var(--muted); }
+.login-panel .login-method:enabled:hover { border-color: var(--accent); background: var(--accent-soft); }
+.login-panel .login-method:disabled { justify-content: flex-start; color: var(--muted); cursor: not-allowed; }
+.login-method:disabled svg { color: inherit; }
+.login-wait {
+  background: var(--accent-soft); color: var(--text); padding: 14px; border-radius: var(--radius-md);
+}
+.login-wait { display: grid; justify-items: center; gap: 12px; }
+.login-panel [role=alert] { color: var(--danger); }
+.login-panel p[role] { margin-bottom: 0; }
+
+.login-panel .profile-summary { display:flex; align-items:center; gap:14px; margin:20px 0; }
+.profile-summary > span {
+  display:grid; place-items:center; flex:0 0 48px; height:48px; border-radius:50%;
+  background:var(--accent-soft); color:var(--accent); font-size:22px; font-weight:600;
+}
+.login-panel .profile-summary p { margin:3px 0 0; white-space:pre-wrap; }
+.profile-info {
+  display:grid; grid-template-columns:auto 1fr; gap:8px 12px;
+  background:var(--surface); padding:14px; border-radius:var(--radius-md); font-size:13px;
+}
+.profile-info dt, #profile-edit small { color:var(--muted); }
+.profile-info dd { margin:0; text-align:right; }
+#profile-edit label { justify-content:space-between; gap:4px; font-size:13px; }
+#profile-edit :is(input,textarea) {
+  box-sizing:border-box; width:100%; padding:8px 10px; resize:vertical;
+  font:inherit; color:var(--text); background:var(--surface);
+  border:1px solid var(--border); border-radius:var(--radius-sm);
+}
+#profile-edit [aria-invalid=true] { border-color:var(--danger); }
+.profile-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; margin-top:18px; }
+.profile-actions button:first-child { margin-right:auto; }
+
+.account-monogram {display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--accent);color:var(--on-accent);font:600 12px/1 system-ui;overflow:hidden}
+.login-panel .account-info-note {font-size:12px;line-height:1.6;color:var(--muted);margin:8px 0}

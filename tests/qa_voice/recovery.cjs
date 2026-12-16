@@ -34,6 +34,7 @@ const assert=require('node:assert/strict');
  await L('.playbar-rec + button').click();
  await L('.voice-link').first().click();
  assert.equal(await p.evaluate(()=>localStorage.doc.match(/保留这一句/g).length),1);
+ await L('.playbar [aria-label="音频工具"]').click();
  await L('.playbar button[title*="WAV"]').click();await L('[role=alertdialog] button').first().click();
  assert.ok(!await p.evaluate(()=>window.calls.includes('replay_export_wav')));
  await L('[aria-label="设置"]').click();await p.getByText('安全管理',{exact:true}).first().click();

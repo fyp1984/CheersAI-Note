@@ -1,0 +1,14 @@
+.rc-pop{position:relative;flex:none;-webkit-app-region:no-drag}
+.rc-card{position:absolute;right:0;top:calc(100% + 8px);width:min(320px,85vw);max-height:65vh;overflow:auto;background:var(--raised);color:var(--text);box-shadow:0 10px 30px #16274525;border:var(--hairline);padding:14px;border-radius:12px;z-index:220;font:13px/1.6 var(--font-ui);text-align:left;overflow-wrap:anywhere;white-space:normal}
+.rc-source .rc-card{left:0;right:auto}
+.rc-card article,.rc-test{border-top:var(--hairline);margin-top:8px;padding-top:8px}
+.rc-card p{margin:4px 0}
+.rc-card b{display:flex;align-items:center;gap:6px;color:var(--tone)}
+.rc-card small{display:block;font-size:12px;color:var(--muted)}
+.rc-card button,.rc-card select{width:100%;max-width:none!important;justify-content:flex-start!important;margin:2px 0}
+.rc-card button[aria-pressed=true]{background:var(--accent-soft);color:var(--accent)}
+.rc-alert.info{--tone:var(--accent)}.rc-alert .error,.rc-alert.error{--tone:#d33a40}.rc-alert .warning,.rc-alert.warning{--tone:#b27312}.rc-alert .exception,.rc-alert.exception{--tone:#9750cd}
+.rc-alert .info{--tone:var(--accent)}
+.titlebar-actions .rc-alert>.icon-btn{color:var(--tone);min-width:32px}
+.rc-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.rc-pause{color:var(--accent);font-size:12px}

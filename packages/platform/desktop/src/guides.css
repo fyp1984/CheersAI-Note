@@ -1,0 +1,9 @@
+.note-dict fieldset{border:none;padding:0;margin:0;min-width:0}
+.note-dict form,.note-dict li{display:flex;gap:8px;align-items:center;justify-content:space-between;margin:8px 0}
+.note-dict form input{min-width:0;flex:1}
+.note-dict ul{list-style:none;max-height:160px;overflow:auto;padding:0}
+.note-dict li span,.note-dict small,.settings-group details{overflow-wrap:anywhere}
+.note-dict button{white-space:nowrap}
+.settings-group details{font-size:13px;line-height:1.65;background:var(--surface);border-radius:10px;padding:10px}
+.settings-group summary{cursor:pointer;color:var(--accent);font-weight:600}
+.vault-settings .remote-risk{padding:10px;border-left:3px solid #bd7311;background:#bd731114}

@@ -113,7 +113,7 @@ export function AiLedger({en}: {en:boolean}) {
             <dt>{t("请求状态","Request status")}</dt><dd>{stateName(r.status)}</dd>
             <dt>{t("请求 ID","Request ID")}</dt><dd>{r.request_id}</dd>
             <dt>{t("服务","Provider")}</dt><dd>{r.provider??"—"}</dd>
-            <dt>{t("技能","Skill")}</dt><dd>{r.skill ? (en ? r.skill : ({socratic:"苏格拉底式提问",interview:"深度访谈",decision:"决策澄清",risk:"风险预判","yitang-checklist-notes":"清单体笔记",summary:"摘要","better-notes":"Better Notes"} as Record<string,string>)[r.skill]??"自定义 · "+r.skill) : "—"}</dd>
+            <dt>{t("技能","Skill")}</dt><dd>{r.skill ? (en ? r.skill : ({socratic:"苏格拉底式提问",interview:"深度访谈",decision:"决策澄清",risk:"风险预判","yitang-checklist-notes":"清单体笔记",summary:"摘要","better-notes":"主题笔记（旧版）","topic-notes":"主题笔记"} as Record<string,string>)[r.skill]??"自定义 · "+r.skill) : "—"}</dd>
             <dt>{t("输入 / 输出 Token","Input / output tokens")}</dt><dd>{number(r.prompt_tokens)} / {number(r.completion_tokens)}</dd>
             <dt>{t("脱敏缓存命中","Cache hit")}</dt><dd>{yesNo(r.cache_hit)}</dd>
             <dt>{t("已脱敏","Redacted")}</dt><dd>{yesNo(r.redacted)}</dd>

@@ -88,8 +88,12 @@ impl RedactionProvider {
         format!("{}/api/v1/note/redaction", self.cache_scope())
     }
     pub fn health(&self) -> Result<(), PrivacyError> {
+        self.dictionary_version().map(|_| ())
+    }
+    pub fn dictionary_version(&self) -> Result<Option<String>, PrivacyError> {
         #[derive(Deserialize)]
         struct Probe {
+            dictionary_version: Option<String>,
             protocol: String,
         }
         let probe: Probe = self
@@ -102,12 +106,18 @@ impl RedactionProvider {
         if probe.protocol != PROTOCOL {
             return Err(PrivacyError::Vault);
         }
-        Ok(())
+        Ok(probe
+            .dictionary_version
+            .filter(|s| s.len() == 64 && s.bytes().all(|v| v.is_ascii_hexdigit())))
     }
-    fn redact(&self, text: &str) -> Result<(RedactedText, Vec<Mapping>), PrivacyError> {
-        self.health()?;
+    fn redact(
+        &self,
+        text: &str,
+        version: Option<&str>,
+    ) -> Result<(RedactedText, Vec<Mapping>), PrivacyError> {
         #[derive(Deserialize)]
         struct Reply {
+            dictionary_version: Option<String>,
             protocol: String,
             redacted: bool,
             text: String,
@@ -120,6 +130,9 @@ impl RedactionProvider {
             .ok()
             .and_then(decode)
             .ok_or(PrivacyError::Vault)?;
+        if version.is_some() && version != reply.dictionary_version.as_deref() {
+            return Err(PrivacyError::Vault);
+        }
         if reply.protocol != PROTOCOL || !reply.redacted || reply.text.trim().is_empty() {
             return Err(PrivacyError::Vault);
         }
@@ -154,6 +167,36 @@ struct Message<'a> {
     role: &'static str,
     content: &'a RedactedText,
 }
+// Ollama can constrain the response on the server. Keep external APIs
+// unchanged: some OpenAI-compatible servers do not implement JSON schema.
+fn structured_output(caller: Caller, grounded: bool) -> serde_json::Value {
+    use serde_json::json;
+    let chinese = json!({"type":"string","minLength":1,"maxLength":160});
+    let question = json!({"type":"string","pattern":"^[^?？。！；]{8,64}？$"});
+    let (keys, fields) = match caller {
+        Caller::Notes => (
+            ["title", "lines"],
+            json!({"title":chinese,"lines":{"type":"array","items":{"type":"integer","minimum":1},"minItems":1}}),
+        ),
+        Caller::Checklist => (
+            ["kind", "quote"],
+            json!({"kind":{"type":"string","enum":["决定","行动项","待定"]},"quote":{"type":"string"}}),
+        ),
+        Caller::Copilot if grounded => (
+            ["ref_id", "question"],
+            json!({"ref_id":{"type":"string"},"question":question}),
+        ),
+        Caller::Copilot => (
+            ["quote", "question"],
+            json!({"quote":chinese,"question":question}),
+        ),
+        Caller::Summary => {
+            return json!({"type":"object","properties":{"summary":{"type":"string","description":"中文摘要，保留原文中数字的写法","minLength":1}},"required":["summary"],"additionalProperties":false})
+        }
+    };
+    json!({"type":"array","items":{"type":"object","properties":fields,"required":keys,"additionalProperties":false}})
+}
+
 impl<'a> LlmRequest<'a> {
     fn new(model: &'a str, text: &'a RedactedText) -> Self {
         Self {
@@ -212,6 +255,7 @@ impl OutboundGate<'_> {
             api_key,
             None,
             None,
+            false,
             Uuid::new_v4(),
         )
     }
@@ -225,6 +269,7 @@ impl OutboundGate<'_> {
         api_key: Option<&str>,
         skill: Option<&str>,
         provider: Option<&str>,
+        grounded: bool,
         request: Uuid,
     ) -> Result<String, PrivacyError> {
         let started = std::time::Instant::now();
@@ -305,8 +350,13 @@ impl OutboundGate<'_> {
             }
             let mut wire = serde_json::to_value(LlmRequest::new(model, &masked))
                 .map_err(|_| PrivacyError::Model)?;
-            if lan {
-                wire["temperature"] = serde_json::json!(0.15);
+            let ollama =
+                lan || (endpoint.host_str() == Some("127.0.0.1") && endpoint.port() == Some(11434));
+            if ollama && skill.is_some() {
+                wire["response_format"] = serde_json::json!({"type":"json_schema","json_schema":{"name":"note_result","strict":true,"schema":structured_output(caller,grounded)}});
+            }
+            if ollama {
+                wire["temperature"] = serde_json::json!(0.0);
                 wire["max_tokens"] = serde_json::json!(1600);
             }
             self.check_revision(&revision)?;

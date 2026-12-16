@@ -35,7 +35,7 @@ echo "[6/8] 图标资产核对（品牌 Logo 已替换）"
 test -f packages/platform/desktop/src/assets/cheersai-logo.png
 test -f packages/platform/desktop/src-tauri/icons/icon.icns
 test -f packages/platform/desktop/src-tauri/icons/32x32.png
-test -f packages/platform/desktop/src-tauri/app-icon.png
+test -f packages/platform/desktop/src/assets/cheersai-master.png
 echo "图标资产齐全"
 
 echo "[7/8] 隐私审计导出能力核对"

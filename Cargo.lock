@@ -474,6 +474,7 @@ dependencies = [
 name = "cheersai-note-desktop"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "cheersai-note-core",
  "cpal",
  "fs2",
@@ -481,6 +482,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",

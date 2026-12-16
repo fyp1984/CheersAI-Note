@@ -302,11 +302,7 @@ impl QuestionEngine {
                     return None;
                 }
                 use QuestionCategory::*;
-                let category = if quote.chars().any(|c| c.is_numeric())
-                    || ["据说", "都觉得", "一定", "肯定"]
-                        .iter()
-                        .any(|v| quote.contains(v))
-                {
+                let category = if evidence_probe(&quote).is_some() {
                     Evidence
                 } else if ["提前", "延期", "决定", "上线", "推进", "那就"]
                     .iter()
@@ -569,6 +565,38 @@ pub fn validated_questions(raw: &str, blocks: &[TranscribedBlock]) -> Option<Str
     (!accepted.is_empty()).then(|| accepted.join("\n"))
 }
 
+// 同一句含数字和推断时，先检验推断。否定或弱化的语气不按绝对断言处理。
+fn evidence_probe(quote: &str) -> Option<&'static str> {
+    let has = |words: &[&str]| words.iter().any(|word| quote.contains(word));
+    if has(&["导致", "造成", "归因于", "因为", "所以"]) {
+        Some("哪项证据能区分这个解释和其他可能的原因？")
+    } else if has(&["一定", "肯定会", "必然", "绝对", "毫无例外"])
+        && !has(&[
+            "不一定",
+            "不必然",
+            "未必",
+            "不肯定",
+            "不绝对",
+            "并非",
+            "不见得",
+            "一定程度",
+            "一定的",
+            "一定范围",
+            "一定数量",
+            "绝对值",
+            "绝对误差",
+        ])
+    {
+        Some("什么反例会让你修正这个判断？")
+    } else if has(&["据说", "都觉得", "肯定"]) {
+        Some("这个判断依据的是哪次具体观察？")
+    } else if quote.chars().any(|c| c.is_numeric()) {
+        Some("这个数字的依据是什么？")
+    } else {
+        None
+    }
+}
+
 /// 六类模板 × 视角，输出可直接上屏的中文问题。
 pub fn format_question(category: QuestionCategory, view: Perspective, quote: &str) -> String {
     let body = match category {
@@ -584,24 +612,25 @@ pub fn format_question(category: QuestionCategory, view: Perspective, quote: &st
         QuestionCategory::Clarify if quote.contains("注册") => {
             format!("「{quote}」最近一次操作卡在了哪一步？")
         }
-        QuestionCategory::Clarify => format!("「{quote}」能举一个具体例子说明吗？"),
+        QuestionCategory::Clarify => format!("「{quote}」用哪个具体例子最能说明你的意思？"),
         QuestionCategory::Assumption => {
             format!("「{quote}」成立前必须先验证哪项条件？")
         }
         QuestionCategory::Evidence => {
-            format!("支持「{quote}」的数据来自哪个样本或时间段？")
+            let probe = evidence_probe(quote).unwrap_or("哪项证据最能检验这个判断？");
+            format!("「{quote}」{probe}")
         }
         QuestionCategory::Perspective => {
-            format!("换个角度看「{quote}」，还有哪些相关方没被照顾到？")
+            format!("换个角度看「{quote}」，哪些人的判断可能不同？")
         }
         QuestionCategory::Consequence if quote.contains("依赖") => {
             format!("「{quote}」如果这项依赖没有按期满足，有什么备选办法？")
         }
         QuestionCategory::Consequence => {
-            format!("如果按「{quote}」推进，哪项交付的截止时间会受到影响？")
+            format!("如果按「{quote}」推进，最先可能出现什么变化？")
         }
         QuestionCategory::Metacognition => {
-            format!("我们是否确认过「{quote}」就是当前最值得深挖的问题？")
+            format!("「{quote}」这个问题的答案会改变哪项决策？")
         }
     };
     if view == Perspective::Host {
@@ -625,6 +654,27 @@ mod tests {
             confidence: None,
             finalized: true,
             pcm: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn probe_the_claim_before_the_number() {
+        for (line, expected) in [
+            ("改版导致注册率提升20%", "其他可能的原因"),
+            ("试点成功一次就一定能推广到10个城市", "反例"),
+            ("据说客户都觉得流程太长", "具体观察"),
+            ("试点覆盖了30家门店", "数字的依据"),
+            ("客户不一定愿意续费", "具体例子"),
+            ("流程在一定程度上有所改善", "具体例子"),
+        ] {
+            let blocks = [block(line, 100)];
+            let index = KnowledgeIndex::from_blocks("test", &blocks);
+            let qs = QuestionEngine::default().suggest(&blocks, &index, Mode::Manual, None);
+            assert_eq!(qs.len(), 1);
+            let q = &qs[0];
+            assert_eq!(q.source_refs[0].quote, line);
+            assert!(q.text.contains(expected), "{}", q.text);
+            assert_eq!(q.text.matches('？').count(), 1);
         }
     }
 

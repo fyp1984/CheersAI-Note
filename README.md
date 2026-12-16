@@ -12,6 +12,14 @@
 
 ---
 
+## 第一次使用
+
+先读 [安装、登录与权限设置](docs/FIRST-RUN.md)。普通用户无需安装 Rust 或 Node.js。
+
+1. Windows x64 从 [Windows UAT 构建记录](https://github.com/fyp1984/CheersAI-Note/actions/workflows/windows-uat.yml) 选择对应提交，下载并解压测试包。Mac 用户将 DMG 中的应用复制到「应用程序」。
+2. 从「快速上手」检查笔记与录音目录，先新建、保存并重开一篇笔记。
+3. 微信和 GitHub 登录可选。要使用转写，请先按指南准备语音资源，再按需授权麦克风。在线智能功能另需模型和脱敏服务。
+
 ## 核心特性
 
 **笔记主体**
@@ -60,14 +68,14 @@ pnpm vite               # 打开 http://localhost:5199（避开常规被占用�
 
 非 Tauri 环境自动 mock IPC；任何渲染异常由 `ErrorBoundary` 显示堆栈，不再白屏。
 
-### 构建安装包（瘦包，约 12 MB）
+### 构建安装包（瘦包）
 
 ```bash
 bash scripts/build-slim.sh        # 只打包应用壳 + UI + 引擎；模型/对齐包按需手动下载
 ./scripts/build.sh                # 全量包（含本地模型与对齐运行时）
 ```
 
-产物位于 `target/release/bundle/`。模型/对齐运行时权重不入库，首次运行按引导下载并 SHA-256 校验。
+产物位于 `target/release/bundle/`。模型/对齐运行时权重不入库，根据首次使用指南另行安装并校验。
 
 ---
 

@@ -1,4 +1,4 @@
-import {useLayoutEffect,useRef,useState} from "react";
+import {useLayoutEffect,useMemo,useRef,useState} from "react";
 import {invoke} from "@tauri-apps/api/core";
 import {empty,type Timeline,type Source,type Turn} from "./Timeline";
 import type {Block} from "./useReplay";
@@ -16,8 +16,12 @@ export function useTimeline(path:string|null){
   const epoch=useRef(0);
   const [expanded,setExpanded]=useState(false);
   const [working,setWorking]=useState(false);
+  const token=useMemo(()=>({path}),[path]);
+  const active=useRef<typeof token>();
   const load=async (timeline:Timeline,track?:Source,at?:number)=>{
-    const id=++epoch.current;
+    if(!path || active.current!==token)return;
+    epoch.current++;
+    setWorking(false);
     playback.clear();
     setTurns([]);
     setData(timeline);
@@ -27,35 +31,26 @@ export function useTimeline(path:string|null){
     if(!selected) return;
     setSource(selected.source);
     setTurns(timeline.speakers?.[selected.source]??[]);
-    setLoading(true);
-    try{
-      const raw=await invoke<ArrayBuffer | number[]>("replay_audio",{path,source:selected.source});
-      if(id!==epoch.current) return;
-      await playback.load(raw,selected.rate);
-      if(id!==epoch.current)return;
-      if(at!==undefined) playback.playFrom(at);
-    } catch(e){if(id===epoch.current) setError(String(e));}
-    finally{if(id===epoch.current) setLoading(false);}
+    playback.load({path,source:selected.source,rate:selected.rate,durationMs:timeline.durationMs});
+    if(at!==undefined) playback.playFrom(at);
   };
   useLayoutEffect(()=>{
+    active.current=token;
     const id=++epoch.current;
     playback.clear(); setExpanded(false); setData(empty); setError(""); setTurns([]); setLoading(false); setWorking(false);
     if(!path) return;
     setLoading(true);
     void (async()=>{
       try{
-        let info:Timeline;
-        try {info=await invoke<Timeline>("replay_load",{path});}
-        catch(e){
-          if(!String(e).includes("请先解锁")) throw e;
-          await unlock();
-          info=await invoke<Timeline>("replay_load",{path});
+        const info=await invoke<Timeline>("replay_load",{path});
+        if(id===epoch.current){
+          await load(info??empty);
+          if((info as Timeline & {recovered?:boolean})?.recovered)setError("已恢复中断前的录音分块，请核对末段和草稿");
         }
-        if(id===epoch.current) await load(info??empty);
       }catch(e){if(id===epoch.current){setLoading(false);setError(String(e));}}
     })();
-    return ()=>{epoch.current++;};
-  },[path]);
+    return ()=>{active.current=undefined;epoch.current++;};
+  },[token]);
 
   const changeCuts=async(cuts:number[])=>{
     const id=epoch.current;

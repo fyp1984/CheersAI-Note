@@ -116,7 +116,7 @@ export function Reading({body,lines,plain,seek,en,position}:{
     <h2>{plain?(en?"Transcript":"逐字原文"):(en?"Checklist notes":"清单体笔记")}</h2>
     {!body.trim() && <p className="muted">{en?"Record or edit the source to begin.":"开始录音，或切到源码编辑笔记。"}</p>}
     {groups.map(({label,rows},i)=><div key={i} className="reading-group">
-      {!plain && body.trim() && <h3><span>{String(i+1).padStart(2,"0")}.</span> {en?label.en:label.label}</h3>}
+      {!plain && body.trim() && <h3><span>{String(i+1).padStart(2,"0")}.</span> <strong>{en?label.en:label.label}</strong></h3>}
       {rows.map(({index,text,block,words},j)=><div key={j} data-utterance={index}
         data-current={block && position>=block.anchor.start_ms && position<block.anchor.end_ms?"true":undefined}
         className={plain?"utterance":"utterance listed"} tabIndex={-1}>

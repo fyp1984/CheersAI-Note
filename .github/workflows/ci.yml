@@ -10,6 +10,9 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  PYTHONUTF8: "1"
+
 jobs:
   rust:
     name: rust (${{ matrix.os }})
@@ -72,7 +75,7 @@ jobs:
           cache: pnpm
       - uses: Swatinem/rust-cache@v2
       - run: pnpm install
-      - name: 准备占位图标与前端产物（generate_context 需要 icons/ 与 dist/）
+      - name: 生成并校验品牌图标与前端产物（generate_context 需要 icons/ 与 dist/）
         run: |
           bash scripts/ensure_icons.sh
           pnpm -C packages/platform/desktop run build

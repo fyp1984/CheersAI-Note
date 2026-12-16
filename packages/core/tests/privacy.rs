@@ -304,8 +304,9 @@ fn authenticated_marker_reused_only_for_matching_request_and_policy() {
     let provider = RedactionProvider::loopback(vault.local_addr().unwrap().port());
     let worker = thread::spawn(move || {
         for data in [
-            json!({"protocol":"cheersai-vault-note-v1"}),
-            json!({"protocol":"cheersai-vault-note-v1","redacted":true,"text":"联系 [邮箱]","mapping":[{"original":"fixture@example.com","masked":"[邮箱]","rule_id":"email"}]}),
+            json!({"protocol":"cheersai-vault-note-v1","dictionary_version":"a".repeat(64)}),
+            json!({"dictionary_version":"a".repeat(64),"protocol":"cheersai-vault-note-v1","redacted":true,"text":"联系 [邮箱]","mapping":[{"original":"fixture@example.com","masked":"[邮箱]","rule_id":"email"}]}),
+            json!({"protocol":"cheersai-vault-note-v1","dictionary_version":"a".repeat(64)}),
         ] {
             let (mut stream, _) = vault.accept().unwrap();
             request(&mut stream);

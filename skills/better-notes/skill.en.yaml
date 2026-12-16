@@ -6,7 +6,7 @@
 # Skills cannot request outbound access. Kernel 0 handles all outbound traffic.
 id: better-notes
 name: Better Notes
-version: 1.0.0
+version: 1.0.1
 locale: zh-CN
 triggers:
   - on_manual

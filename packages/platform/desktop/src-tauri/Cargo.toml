@@ -25,6 +25,8 @@ fs2 = "0.4"
 cpal = "=0.18.2"
 tauri-plugin-dialog = "2.9.0"
 semver = "1"
+sha2 = "0.10"
+base64 = "0.22"
 
 url = "2"
 ureq = { version = "2.12", features = ["json"] }

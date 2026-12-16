@@ -1,5 +1,7 @@
 // Display strings only. Keep note content and IPC payloads untouched.
 const pairs: [string, string][] = [
+  ["麦克风未收到音频，仅保留有数据的音轨","Microphone received no audio. Only active tracks retained."],
+  ["系统声未收到音频，仅保留有数据的音轨","System output received no audio. Only active tracks retained."],
   ["音频设备短时过载，录音继续，请核对原音","Audio device briefly overloaded. Recording continues. Check playback."],
   ["采集丢帧，已按时间补静音，请核对原音","Missing audio frames were replaced with silence. Check playback."],
   ["转写处理滞后，部分片段未转写，原音仍保留","Transcription fell behind. Some segments lack text; original audio retained."],

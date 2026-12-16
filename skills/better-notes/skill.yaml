@@ -5,7 +5,7 @@
 # 出域：Skill 一律不得声明出域权限，任何出域仍走内核零。
 id: better-notes
 name: Better Notes
-version: 1.0.0
+version: 1.0.1
 locale: zh-CN
 triggers:
   - on_manual

@@ -171,7 +171,7 @@ button:disabled { opacity: .5; cursor: default; }
 /* 关于 */
 .about-box { width: min(680px, 94vw); max-height: 80vh; overflow: auto; }
 .about-hero { display: flex; gap: 16px; align-items: center; margin-bottom: 16px; }
-.about-logo { width: 52px; height: 52px; border-radius: var(--radius-md); background: linear-gradient(135deg, var(--accent), #a371f7); flex-shrink: 0; }
+.about-logo { width: 52px; height: 52px; border-radius: var(--radius-md); object-fit: contain; flex-shrink: 0; }
 .about h1 { margin: 0; font-size: 22px; }
 .about-slogan { color: var(--accent); margin: 4px 0; font-weight: 600; }
 .about h3 { margin-top: 16px; font-size: 15px; }
@@ -325,3 +325,12 @@ button:disabled { opacity: .5; cursor: default; }
 .toolbar { flex:none; min-height:42px; height:auto; flex-wrap:wrap; padding-block:4px; }
 .toolbar button { white-space:nowrap; }
 @media(max-width:1100px){.toolbar button,.view-toggle button { padding-inline:7px; } .toolbar {gap:4px;} }
+
+.first-steps { padding: 6px 10px; border-bottom: 1px solid var(--border); max-height: 36%; overflow: auto; flex-shrink: 0; }
+.first-steps button { display:block; width:100%; background:none; border:0; color:var(--accent); text-align:left; padding:4px; font:inherit; font-size:13px; cursor:pointer; }
+.first-steps p, .setup-hint { margin:4px; line-height:1.55; font-size:12px; overflow-wrap:anywhere; white-space:pre-line; }
+.first-steps + .filetree { min-height:0; flex:1; }
+.first-steps [role=alert], .setup-error { color: var(--danger, #c24136); }
+
+.brand-mini img[hidden],.brand-mini img:not([hidden])+span{display:none}
+.brand-mini span{font-size:13px;font-weight:700;color:var(--accent);white-space:nowrap}
