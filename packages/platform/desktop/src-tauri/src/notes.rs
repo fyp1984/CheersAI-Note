@@ -19,9 +19,11 @@ pub struct TreeNode {
     pub size: u64,
 }
 
-fn config_path(app: &AppHandle) -> PathBuf {
-    let base = app.path().app_local_data_dir().unwrap_or_default();
-    base.join("vault-path")
+fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_local_data_dir()
+        .map(|p| p.join("vault-path"))
+        .map_err(|_| "无法定位应用数据目录".into())
 }
 
 fn vault(app: &AppHandle) -> Result<PathBuf, String> {
@@ -29,7 +31,7 @@ fn vault(app: &AppHandle) -> Result<PathBuf, String> {
     if super::replay_uat::enabled() {
         return Ok(super::replay_uat::root().to_owned());
     }
-    if let Some(p) = configured_path(&config_path(app))? {
+    if let Some(p) = configured_path(&config_path(app)?)? {
         if !p.is_dir() {
             return Err("笔记目录不可用，请连接磁盘或在设置 → 文件与链接重新选择目录".into());
         }
@@ -166,14 +168,14 @@ pub fn vault_path(app: AppHandle) -> Result<String, String> {
 pub fn vault_set(app: AppHandle, dir: String) -> Result<String, String> {
     let p = PathBuf::from(dir.trim());
     writable(&p)?;
-    if configured_path(&audio_dir_file(&app))?.is_none() {
+    if configured_path(&audio_dir_file(&app)?)?.is_none() {
         let audio = p.join("assets/recordings");
         fs::create_dir_all(&audio).map_err(|_| "无法创建默认录音目录")?;
         writable(&audio)?;
     } else {
         fs::create_dir_all(p.join("assets")).map_err(|_| "无法创建 assets")?;
     }
-    let cfg = config_path(&app);
+    let cfg = config_path(&app)?;
     if let Some(parent) = cfg.parent() {
         fs::create_dir_all(parent).ok();
     }
@@ -772,19 +774,13 @@ pub fn note_prune(app: AppHandle) -> Result<Vec<TreeNode>, String> {
     Ok(build_tree(&root, &root, 0))
 }
 
-fn audio_dir_file(app: &AppHandle) -> PathBuf {
-    app.path()
-        .app_local_data_dir()
-        .unwrap_or_default()
-        .join("audio-dir")
+fn audio_dir_file(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(config_path(app)?.with_file_name("audio-dir"))
 }
 
 #[tauri::command]
-pub fn audio_dir_get(app: AppHandle) -> Option<String> {
-    fs::read_to_string(audio_dir_file(&app))
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+pub fn audio_dir_get(app: AppHandle) -> Result<Option<String>, String> {
+    Ok(configured_path(&audio_dir_file(&app)?)?.map(|p| p.display().to_string()))
 }
 
 #[tauri::command]
@@ -795,7 +791,7 @@ pub fn audio_dir_set(app: AppHandle, dir: String) -> Result<(), String> {
     } else {
         writable(&p)?;
     }
-    let f = audio_dir_file(&app);
+    let f = audio_dir_file(&app)?;
     if let Some(parent) = f.parent() {
         let _ = fs::create_dir_all(parent);
     }
@@ -830,7 +826,7 @@ pub fn locale_set(app: AppHandle, locale: String) -> Result<(), String> {
 
 /// 解析录音落盘目录：优先用户配置，否则 vault/assets/recordings。
 pub fn audio_target_dir(app: &AppHandle) -> Result<PathBuf, String> {
-    if let Some(p) = configured_path(&audio_dir_file(app))? {
+    if let Some(p) = configured_path(&audio_dir_file(app)?)? {
         writable(&p)?;
         return Ok(p);
     }

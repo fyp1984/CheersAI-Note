@@ -818,7 +818,7 @@ function SettingsModal({ storageChanged,account,onManage,updates,dirty,sources,s
       void invoke<typeof components>("component_list").then(setComponents).catch(() => undefined);
       void invoke<string | null>("component_local_root").then((v) => setLocalRoot(v ?? "")).catch(() => undefined);
       void invoke<string>("vault_path").then(setVault).catch(e => setProblem(String(e)));
-      void invoke<string | null>("audio_dir_get").then((v) => setAudio(v ?? "")).catch(() => undefined);
+      void invoke<string | null>("audio_dir_get").then((v) => setAudio(v ?? "")).catch(e => setProblem(String(e)));
     }
     if (tab === "appearance") { void invoke<string[]>("list_fonts").then(v=>setFonts(v??[])).catch(() => setFonts([])); }
 

@@ -296,15 +296,34 @@ fn unseal(dir: &std::path::Path, raw: &str) -> Res<Saved> {
     if !raw.starts_with("v2:") {
         return serde_json::from_str(raw).map_err(|_| "KEYCHAIN".into());
     }
-    let (id, key) = raw[3..].split_once(':').ok_or("KEYCHAIN")?;
-    let id = uuid::Uuid::parse_str(id).map_err(|_| "KEYCHAIN")?;
-    let bytes = Zeroizing::new(B64.decode(key).map_err(|_| "KEYCHAIN")?);
-    let key: [u8; 32] = bytes.as_slice().try_into().map_err(|_| "KEYCHAIN")?;
-    let data = CryptoVault::unlock(Zeroizing::new(key))
+    let (id, vault) = session_vault(raw)?;
+    let data = vault
         .read(&dir.join(format!("{id}.cn01")), id.as_bytes())
         .map_err(|_| "KEYCHAIN")?;
     serde_json::from_slice(&data).map_err(|_| "KEYCHAIN".into())
 }
+fn session_vault(raw: &str) -> Res<(uuid::Uuid, CryptoVault)> {
+    let (id, key) = raw
+        .strip_prefix("v2:")
+        .ok_or("KEYCHAIN")?
+        .split_once(':')
+        .ok_or("KEYCHAIN")?;
+    let id = uuid::Uuid::parse_str(id).map_err(|_| "KEYCHAIN")?;
+    let bytes = Zeroizing::new(B64.decode(key).map_err(|_| "KEYCHAIN")?);
+    let key: [u8; 32] = bytes.as_slice().try_into().map_err(|_| "KEYCHAIN")?;
+    Ok((id, CryptoVault::unlock(Zeroizing::new(key))))
+}
+
+// Rotation keeps the existing Keychain item. CryptoVault writes a fresh nonce
+// and atomically replaces only the authenticated ciphertext.
+fn rotate_session(dir: &std::path::Path, raw: &str, saved: &Saved) -> Res<()> {
+    let (id, vault) = session_vault(raw)?;
+    let data = Zeroizing::new(serde_json::to_vec(saved).map_err(|_| "KEYCHAIN")?);
+    vault
+        .save(&dir.join(format!("{id}.cn01")), id.as_bytes(), &data)
+        .map_err(|_| "KEYCHAIN".into())
+}
+
 fn persist(app: &AppHandle, c: &Config, method: String, refresh: String, sub: String) -> Res<()> {
     if refresh.is_empty() {
         return clear(app, c);
@@ -464,14 +483,26 @@ pub async fn login_state(app: AppHandle) -> Res<Account> {
             }
             Err(e) => return Err(e),
         };
-        if !t.refresh_token.is_empty() {
-            persist(
-                &app,
-                &c,
-                saved.method.clone(),
-                t.refresh_token.clone(),
-                saved.sub.clone(),
-            )?
+        if !t.refresh_token.is_empty() && t.refresh_token != saved.refresh {
+            if raw.starts_with("v2:") {
+                rotate_session(
+                    &crate::ai::root(&app)?.join("note-sessions"),
+                    &raw,
+                    &Saved {
+                        method: saved.method.clone(),
+                        refresh: t.refresh_token.clone(),
+                        sub: saved.sub.clone(),
+                    },
+                )?;
+            } else {
+                persist(
+                    &app,
+                    &c,
+                    saved.method.clone(),
+                    t.refresh_token.clone(),
+                    saved.sub.clone(),
+                )?
+            }
         }
         let (a, sub) = identify(&c, &t, &saved.method)?;
         if sub != saved.sub {
@@ -714,6 +745,15 @@ mod tests {
         let p = tmp.path().join(format!("{}.cn01", &pointer[3..39]));
         assert!(!String::from_utf8_lossy(&std::fs::read(&p).unwrap()).contains("sensitive-fixture"));
         assert_eq!(unseal(tmp.path(), &pointer).unwrap().refresh, r);
+        let rotated = Saved {
+            method: "github".into(),
+            sub: "fixture".into(),
+            refresh: "new-fixture".into(),
+        };
+        rotate_session(tmp.path(), &pointer, &rotated).unwrap();
+        assert_eq!(unseal(tmp.path(), &pointer).unwrap().refresh, "new-fixture");
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+        assert!(!String::from_utf8_lossy(&std::fs::read(&p).unwrap()).contains("new-fixture"));
         std::fs::write(p, b"bad").unwrap();
         assert!(unseal(tmp.path(), &pointer).is_err());
         assert_eq!(

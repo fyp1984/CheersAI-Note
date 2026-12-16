@@ -171,7 +171,11 @@ pub fn component_set_local_root(
         }
     }
     write_local_root(&app, trimmed)?;
-    let local = if trimmed.is_empty() { None } else { Some(path) };
+    let local = if trimmed.is_empty() {
+        autodetect_local_root()
+    } else {
+        Some(path)
+    };
     {
         let mut guard = rs.resolver.lock().unwrap_or_else(|e| e.into_inner());
         *guard = ComponentResolver::new(rs.components_root.clone(), rs.resource_root.clone())
@@ -228,7 +232,7 @@ fn autodetect_local_root() -> Option<PathBuf> {
 }
 
 fn dirs_home() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from)
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
 }
 
 #[test]

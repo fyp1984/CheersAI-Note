@@ -108,3 +108,9 @@ Casdoor 端实际端点为
 ## 6. 源码核验范围
 
 本说明依据相邻 `../CheersAI-SSO` 工作树当前源码核验，重点包括 `web/public/ProviderHintRedirect.js`、`web/src/auth/Provider.js`、`web/src/auth/LoginPage.js`、`controllers/auth.go`、`controllers/verification.go`、`object/application.go`、`object/token_oauth.go`、`object/wellknown_oidc_discovery.go` 和 `routers/router.go`。第三方平台后台字段和审核要求可能随平台变化，本文只记录源码实际使用的参数，不代填平台未核实的字段。
+
+## rc16 钥匙串与更新
+
+恢复登录时读取系统凭据。已有 v2 会话在刷新时复用密钥引用，以新随机 nonce 原子替换本机密文。刷新值未变化时不写入。初次登录、旧格式迁移、退出仍需系统凭据操作。后台轮询遇到 KEYCHAIN 错误后暂停，用户可以主动打开账号面板。进入模型设置不读取已有 API Key。
+
+macOS 发行构建应保持 bundle ID 和 Developer ID 签名身份稳定，完成公证，分别用干净安装和覆盖升级核对钥匙串访问。参阅 [Apple TN2206](https://developer.apple.com/library/archive/technotes/tn2206/_index.html)。应用升级签名和 macOS 代码签名用途不同。不要扩大钥匙串 ACL，不向脱敏服务转发会话或录音密钥。
