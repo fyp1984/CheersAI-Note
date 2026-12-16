@@ -132,7 +132,7 @@
       await invoke('uat_report',{detail:'model saved without Vault, unredacted request blocked, local Vault started twice and ready'});
       const catalog=(action='list',args={})=>invoke('agent_skills',{action,...args});
       const defaults=(await catalog()).active;
-      treeAssert(defaults.notes==='better-notes'&&defaults.questions==='socratic'&&defaults.summary==='summary'&&defaults.checklist==='yitang-checklist-notes','defaults');
+      treeAssert(defaults.notes==='topic-notes'&&defaults.questions==='socratic'&&defaults.summary==='summary'&&defaults.checklist==='yitang-checklist-notes','defaults');
       const source=await invoke('reference_preview',{paths:[library],note:moved,query:'压测预算和压测报告',background:'压测报告要求错误率低于千分之一'});
       treeAssert(source.hits.length===2,'context search');
       const references=source.hits.map(h=>h.text);

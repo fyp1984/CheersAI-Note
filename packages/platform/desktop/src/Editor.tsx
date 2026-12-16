@@ -1,13 +1,16 @@
+import { EditorTools } from "./EditorTools";
+import { useEditorSelection } from "./EditorSelection";
+import { useRecordingFollow } from "./useRecordingFollow";
 import { Reading, sections, withoutQuestions } from "./Reading";
 import type { Block } from "./useReplay";
 // 编辑器（D-012）：CodeMirror 6 源码 + Markdown 渲染预览（分栏 / 单栏切换）。
 import { useEffect, useRef, useState } from "react";
 import { useI18n } from "./i18n";
-import { EditorState, Compartment } from "@codemirror/state";
+import { EditorState, Compartment, Transaction } from "@codemirror/state";
 import { EditorView, keymap, lineNumbers, highlightActiveLine, drawSelection } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
-import { syntaxHighlighting, HighlightStyle, bracketMatching } from "@codemirror/language";
+import { codeFolding, syntaxHighlighting, HighlightStyle, bracketMatching } from "@codemirror/language";
 import { tags } from "@lezer/highlight";
 import { oneDark } from "@codemirror/theme-one-dark";
 import { MarkdownPreview } from "./PolicyPreview";
@@ -37,6 +40,8 @@ const lightHighlight = HighlightStyle.define([
 export type ViewMode = "notes" | "verbatim" | "source" | "split" | "preview";
 
 type Props = {
+  recording?: boolean;
+  onThemeChange?: (patch:Partial<ThemeConfig>)=>void;
   docId: string;
   content: string;
   theme: ThemeConfig;
@@ -48,7 +53,7 @@ type Props = {
   onSeek?: (sec: number, block: Block) => void;
 };
 
-export default function Editor({ docId, content, theme, mode, en, onChange, lines = [], onSeek,position }: Props) {
+export default function Editor({ docId, content, theme, mode, en, onChange, lines = [], onSeek,position,recording=false,onThemeChange }: Props) {
   const { tr } = useI18n();
   const [splitPct, setSplitPct] = useState(50);
   const savedSplit = useRef(50);
@@ -62,6 +67,8 @@ export default function Editor({ docId, content, theme, mode, en, onChange, line
   }
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
+  const root=useRef<HTMLDivElement>(null);
+  const selection=useEditorSelection(view,JSON.stringify([docId,mode]),en,recording);
   const updating = useRef(false);
   useEffect(()=>{
     const format=(e:Event)=>{
@@ -107,12 +114,13 @@ export default function Editor({ docId, content, theme, mode, en, onChange, line
           }
           return false;
         })] : []),
-        markdown(), syntaxHighlighting(lightHighlight),
+        codeFolding(),markdown(), syntaxHighlighting(lightHighlight),
         keymap.of([...defaultKeymap, ...historyKeymap]),
         EditorView.lineWrapping,
         EditorView.updateListener.of((u) => { if (u.docChanged && !updating.current) onChangeRef.current(u.state.doc.toString()); }),
         EditorView.theme({
           "&": { backgroundColor: "var(--bg)", color: "var(--text)", fontFamily: "var(--font-body)", fontSize: "var(--font-size)", lineHeight: "var(--line-height)", height: "100%" },
+          ".cm-scroller": { fontFamily:"var(--font-body)", lineHeight:"var(--line-height)" },
           ".cm-content": { maxWidth: "var(--max-width)", margin: "0 auto", padding: "var(--space-5) var(--space-4)" },
           ".cm-gutters": { backgroundColor: "var(--bg)", color: "var(--faint)", border: "none" },
           ".cm-activeLine": { backgroundColor: "transparent" },
@@ -140,11 +148,20 @@ export default function Editor({ docId, content, theme, mode, en, onChange, line
     if (!v) return;
     if (v.state.doc.toString() !== content) {
       updating.current=true;
-      try { v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: content } }); } finally { updating.current=false; }
+      try { const previous=v.state.doc.toString();
+        let from=0, tail=0;
+        const size=Math.min(previous.length,content.length);
+        while(from<size && previous.charCodeAt(from)===content.charCodeAt(from))from++;
+        while(tail<size-from && previous.charCodeAt(previous.length-1-tail)===content.charCodeAt(content.length-1-tail))tail++;
+        v.dispatch({ changes: { from, to: previous.length-tail, insert: content.slice(from,content.length-tail) },
+          annotations:Transaction.addToHistory.of(!recording) }); } finally { updating.current=false; }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [content]);
 
+  const raw=recording?sections(content).find(s=>s.name==="原文转写"):undefined;
+  useRecordingFollow(root,view,recording,JSON.stringify([docId,mode,dark,theme.autoPunctuation,!!splitPct]),
+    content,raw && raw.from+raw.body.trimEnd().length);
   const reading = mode!=="source" && mode!=="split";
   // Only suppress metadata on the reading surface. Source and disk stay intact.
   const doc=content.replace(/^\uFEFF?---[ \t]*\r?\n(?=[^\n]*[\w-]+:)[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/,"");
@@ -171,7 +188,11 @@ export default function Editor({ docId, content, theme, mode, en, onChange, line
   // BUGFIX：编辑器 host 常驻挂载（预览模式仅隐藏），避免模式切换时 DOM 被卸载
   // 而 effect 依赖未变导致 EditorView 丢失、源码区空白。与 Obsidian 保留滚动位置一致。
   return (
-    <div className={`editor-layout mode-${mode}`}>
+    <div className="note-workspace" ref={root} onMouseUp={e=>e.stopPropagation()}>
+      <EditorTools key={JSON.stringify([docId,mode])} root={root} view={view} source={mode==="source"} content={content}
+        theme={theme} onThemeChange={onThemeChange} recording={recording} en={en}/>
+      {selection.popup}
+    <div className={`editor-layout mode-${mode}`} onContextMenu={selection.context}>
       <div id="note-source" className="editor-host" ref={host}
         style={{ display: reading || (mode==="split" && !splitPct) ? "none" : undefined,
           flex: mode==="split" ? `${splitPct} 1 0px` : undefined }} />
@@ -216,6 +237,7 @@ export default function Editor({ docId, content, theme, mode, en, onChange, line
           </div>
         </div>
       )}
+    </div>
     </div>
   );
 }

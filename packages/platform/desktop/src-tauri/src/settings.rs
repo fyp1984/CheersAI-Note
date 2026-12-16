@@ -55,8 +55,15 @@ pub fn config_save(
     privacy: State<'_, PrivacyState>,
     cfg: AppConfig,
     session_id: Option<String>,
+    model_only: Option<bool>,
 ) -> Result<(), String> {
     let s = store(&app, &privacy)?;
+    if model_only == Some(true) {
+        if session_id.is_some() {
+            return Err("模型设置仅支持全局保存".into());
+        }
+        return save_model(&s, &root(&app)?, cfg.model);
+    }
     let changed = s
         .load(session_id.as_deref())
         .is_ok_and(|prior| prior.active_sensitive_terms_ref != cfg.active_sensitive_terms_ref);
@@ -69,6 +76,80 @@ pub fn config_save(
         rotate_redaction_policy(&root(&app)?)?;
     }
     Ok(())
+}
+
+// Generation reads the global store on each request. Merge only the model
+// so a stale settings panel cannot overwrite other preferences.
+fn save_model(
+    store: &ConfigStore,
+    directory: &std::path::Path,
+    mut next: cheersai_note_core::config::ModelConfig,
+) -> Result<(), String> {
+    use cheersai_note_core::config::ModelMode;
+    let mut cfg = store.load(None)?;
+    match next.mode {
+        ModelMode::Rules => {
+            // Precheck verifies the LAN profile whenever this provider is set.
+            cfg.model.mode = ModelMode::Rules;
+            if cfg.model.provider == "lan-ollama" {
+                cfg.model.provider.clear();
+                cfg.model.endpoint.clear();
+                cfg.model.model_id.clear();
+            }
+        }
+        ModelMode::Local => return Err("当前版本未启用本地模型推理".into()),
+        ModelMode::Online => {
+            next.model_id = next.model_id.trim().to_owned();
+            if next.model_id.is_empty() {
+                return Err("请选择或填写模型名称".into());
+            }
+            next.endpoint = next.endpoint.trim().to_owned();
+            let base = next.endpoint.trim_end_matches('/');
+            if base.ends_with("/v1") {
+                next.endpoint = format!("{base}/chat/completions");
+            }
+            cfg.model = next;
+            if let Route::Online { endpoint, .. } = model::route(&cfg)? {
+                if cfg.model.provider == "lan-ollama" && !model::pinned_ollama(directory, &endpoint)
+                {
+                    return Err("局域网模型端点与预设不匹配".into());
+                }
+            }
+        }
+    }
+    store.save_global(&cfg)
+}
+
+#[test]
+fn model_settings_apply_on_next_read() {
+    use cheersai_note_core::config::ModelMode;
+    let dir = tempfile::tempdir().unwrap();
+    let store = ConfigStore::new(dir.path(), CryptoVault::unlock(CryptoVault::generate_key()));
+    let mut cfg = AppConfig::default();
+    cfg.model.provider = "lan-ollama".into();
+    cfg.model.mode = ModelMode::Online;
+    store.save_global(&cfg).unwrap();
+    cfg.model.mode = ModelMode::Rules;
+    save_model(&store, dir.path(), cfg.model.clone()).unwrap();
+    let saved = store.load(None).unwrap();
+    assert_eq!(model::route(&saved).unwrap(), Route::Rules);
+    assert!(saved.model.provider.is_empty());
+    cfg.model.mode = ModelMode::Online;
+    cfg.model.provider = "openai".into();
+    cfg.model.endpoint = "https://example.invalid/v1/".into();
+    assert!(save_model(&store, dir.path(), cfg.model.clone()).is_err());
+    assert_eq!(
+        model::route(&store.load(None).unwrap()).unwrap(),
+        Route::Rules
+    );
+    cfg.model.model_id = " chat ".into();
+    save_model(&store, dir.path(), cfg.model).unwrap();
+    let saved = store.load(None).unwrap();
+    assert_eq!(saved.model.model_id, "chat");
+    assert_eq!(
+        saved.model.endpoint,
+        "https://example.invalid/v1/chat/completions"
+    );
 }
 
 /// EV-9：设备对本地模型安装条件的事实判定。
@@ -253,60 +334,120 @@ pub fn theme_save(app: AppHandle, cfg: serde_json::Value) -> Result<(), String> 
 /// EV/D-008：Obsidian 调起（已装深链 / 未装跳下载）。
 #[tauri::command]
 pub fn obsidian_open(vault: Option<String>, file: Option<String>) -> Result<String, String> {
-    use std::process::Command;
-    let installed = {
-        #[cfg(target_os = "macos")]
-        {
-            std::path::Path::new("/Applications/Obsidian.app").exists()
-        }
-        #[cfg(target_os = "windows")]
-        {
-            Command::new("where")
-                .arg("Obsidian.exe")
-                .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false)
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        {
-            Command::new("which")
-                .arg("obsidian")
-                .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false)
-        }
-    };
-    if installed {
-        let mut url = "obsidian://open".to_string();
-        if let Some(v) = vault {
-            url.push_str(&format!("?vault={}", urlencode(&v)));
-        }
-        if let Some(f) = file {
-            let sep = if url.contains('?') { "&" } else { "?" };
-            url.push_str(&format!("{sep}file={}", urlencode(&f)));
-        }
-        #[cfg(target_os = "macos")]
-        let _ = Command::new("open").arg(&url).spawn();
-        #[cfg(target_os = "windows")]
-        let _ = Command::new("cmd").args(["/C", "start", "", &url]).spawn();
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        let _ = Command::new("xdg-open").arg(&url).spawn();
-        Ok("obsidian".into())
-    } else {
-        #[cfg(target_os = "macos")]
-        let _ = Command::new("open")
-            .arg("https://obsidian.md/download")
-            .spawn();
-        #[cfg(target_os = "windows")]
-        let _ = Command::new("cmd")
-            .args(["/C", "start", "", "https://obsidian.md/download"])
-            .spawn();
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        let _ = Command::new("xdg-open")
-            .arg("https://obsidian.md/download")
-            .spawn();
-        Ok("download".into())
+    let uri = obsidian_link(vault.as_deref(), file.as_deref());
+    dispatch_obsidian(&uri).map(|opened| if opened { "obsidian" } else { "download" }.into())
+}
+
+fn obsidian_link(vault: Option<&str>, file: Option<&str>) -> String {
+    let mut url = "obsidian://open".to_string();
+    if let Some(v) = vault {
+        url.push_str(&format!("?vault={}", urlencode(v)));
     }
+    if let Some(f) = file {
+        let sep = if url.contains('?') { "&" } else { "?" };
+        url.push_str(&format!("{sep}file={}", urlencode(f)));
+    }
+    url
+}
+
+/// true 表示系统接受了深链，false 表示已打开下载页。
+pub(crate) fn dispatch_obsidian(uri: &str) -> Result<bool, String> {
+    const DOWNLOAD: &str = "https://obsidian.md/download";
+    #[cfg(target_os = "windows")]
+    {
+        match shell_open(uri) {
+            Ok(()) => return Ok(true),
+            Err(2 | 3 | 31) => {} // 文件、路径或协议关联缺失
+            Err(_) => return Err("无法打开".into()),
+        }
+        // 未注册协议的常见安装位置。直接传递单个参数，避免 cmd 解释 URI。
+        for (base, relative) in [
+            ("LOCALAPPDATA", r"Programs\Obsidian\Obsidian.exe"),
+            ("LOCALAPPDATA", r"Obsidian\Obsidian.exe"),
+            ("ProgramFiles", r"Obsidian\Obsidian.exe"),
+            ("ProgramFiles(x86)", r"Obsidian\Obsidian.exe"),
+        ] {
+            let Some(dir) = std::env::var_os(base) else {
+                continue;
+            };
+            let exe = std::path::PathBuf::from(dir).join(relative);
+            if exe.is_absolute() && exe.is_file() {
+                std::process::Command::new(exe)
+                    .arg(uri)
+                    .spawn()
+                    .map_err(|_| "无法打开")?;
+                return Ok(true);
+            }
+        }
+        shell_open(DOWNLOAD).map_err(|_| "无法打开")?;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        #[cfg(target_os = "macos")]
+        let opener = "/usr/bin/open";
+        #[cfg(not(target_os = "macos"))]
+        let opener = "xdg-open";
+        let open = |url: &str| {
+            std::process::Command::new(opener)
+                .arg(url)
+                .status()
+                .map(|status| status.success())
+                .map_err(|_| "无法打开")
+        };
+        if open(uri)? {
+            return Ok(true);
+        }
+        if !open(DOWNLOAD)? {
+            return Err("无法打开".into());
+        }
+    }
+    Ok(false)
+}
+
+#[cfg(target_os = "windows")]
+fn shell_open(uri: &str) -> Result<(), isize> {
+    use std::ptr::null;
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut std::ffi::c_void,
+            operation: *const u16,
+            file: *const u16,
+            parameters: *const u16,
+            directory: *const u16,
+            show: i32,
+        ) -> isize;
+    }
+    let target: Vec<u16> = uri.encode_utf16().chain([0]).collect();
+    // SAFETY: target 是调用期间有效的 NUL 结尾 UTF-16 字符串，其余指针为可选参数。
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            null(),
+            target.as_ptr(),
+            null(),
+            null(),
+            1,
+        )
+    };
+    if result > 32 {
+        Ok(())
+    } else {
+        Err(result)
+    }
+}
+
+#[test]
+fn obsidian_links_encode_each_argument() {
+    assert_eq!(obsidian_link(None, None), "obsidian://open");
+    assert_eq!(
+        obsidian_link(None, Some("a b")),
+        "obsidian://open?file=a%20b"
+    );
+    assert_eq!(
+        obsidian_link(Some("A&B"), Some("中/# +%")),
+        "obsidian://open?vault=A%26B&file=%E4%B8%AD%2F%23%20%2B%25"
+    );
 }
 
 fn urlencode(s: &str) -> String {
@@ -322,11 +463,15 @@ fn urlencode(s: &str) -> String {
     out
 }
 
+fn model_account(endpoint: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("llm-{:x}", Sha256::digest(endpoint.as_bytes()))
+}
 /// 在线模型 API Key 存系统钥匙串（D-002 keychain），只写不读回明文。
 #[tauri::command]
-pub fn model_key_set(key: String) -> Result<(), String> {
-    let entry =
-        keyring::Entry::new("com.cheersai.note", "llm-api-key").map_err(|e| e.to_string())?;
+pub fn model_key_set(key: String, endpoint: String) -> Result<(), String> {
+    let entry = keyring::Entry::new("com.cheersai.note", &model_account(&endpoint))
+        .map_err(|e| e.to_string())?;
     if key.trim().is_empty() {
         let _ = entry.delete_credential();
         return Ok(());
@@ -335,8 +480,8 @@ pub fn model_key_set(key: String) -> Result<(), String> {
 }
 
 /// 仅供后端读取用于出域调用，不返回给前端。
-pub fn model_key_read() -> Option<String> {
-    keyring::Entry::new("com.cheersai.note", "llm-api-key")
+pub fn model_key_read(endpoint: &str) -> Option<String> {
+    keyring::Entry::new("com.cheersai.note", &model_account(&endpoint))
         .ok()?
         .get_password()
         .ok()
@@ -398,29 +543,30 @@ pub fn list_fonts() -> Vec<String> {
     set.into_iter().collect()
 }
 
-/// 把选中文字加入 Vault 敏感词库（反馈：预览选区浮窗「加入敏感词库」）。
-#[tauri::command]
-pub fn vault_add_sensitive_term(
-    app: AppHandle,
+pub(crate) fn add_term_at(
+    dir: &std::path::Path,
     term: String,
     category: String,
+    target: &str,
+    legacy: bool,
 ) -> Result<(), String> {
-    add_term_at(&root(&app)?, term, category)
-}
-
-fn add_term_at(dir: &std::path::Path, term: String, category: String) -> Result<(), String> {
     let provider = super::privacy::provider_at(dir)?;
-    let url = format!("{}/api/v1/sensitive-terms", provider.cache_scope());
+    if provider.cache_scope() != target {
+        return Err("Vault 地址已变化".into());
+    }
+    let url = super::dictionary::term_url(target, legacy)?;
     let body = serde_json::json!({ "term": term, "category": if category.is_empty() { "note-global" } else { &category }, "description": "由 CheersAI Note 选区添加" });
     let agent = ureq::AgentBuilder::new()
         .try_proxy_from_env(false)
         .redirects(0)
         .timeout(std::time::Duration::from_secs(8))
         .build();
-    let response = agent
-        .post(&url)
-        .send_json(body)
-        .map_err(|e| format!("写入 Vault 失败：{e}"))?;
+    let response = agent.post(&url).send_json(body).map_err(|e| match e {
+        ureq::Error::Status(404 | 405, _) => crate::dictionary::UPGRADE,
+        ureq::Error::Status(401 | 403, _) => "Vault 拒绝访问，请检查词库权限",
+        ureq::Error::Status(409, _) => "Vault 词条冲突，请检查同名或停用项",
+        _ => "写入 Vault 失败，请检查连接并重新核对词库",
+    })?;
     if !(200..300).contains(&response.status()) {
         return Err("Vault 拒绝写入敏感词".into());
     }
@@ -474,7 +620,7 @@ fn sensitive_term_rotates_policy_only_on_success() {
             while !headers.ends_with("\r\n\r\n") {
                 assert!(reader.read_line(&mut headers).unwrap() > 0);
             }
-            assert!(headers.starts_with("POST /api/v1/sensitive-terms "));
+            assert!(headers.starts_with("POST /api/v1/note/sensitive-terms "));
             let size: usize = headers
                 .to_ascii_lowercase()
                 .lines()
@@ -496,7 +642,15 @@ fn sensitive_term_rotates_policy_only_on_success() {
             .unwrap();
         }
     });
-    let add = || add_term_at(dir, "fixture".into(), String::new());
+    let add = || {
+        add_term_at(
+            dir,
+            "fixture".into(),
+            String::new(),
+            &super::privacy::provider_at(dir).unwrap().cache_scope(),
+            false,
+        )
+    };
     let path = dir.join("redaction-policy-id");
     assert!(add().is_err());
     assert!(!path.exists());

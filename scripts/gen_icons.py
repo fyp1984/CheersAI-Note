@@ -1,52 +1,34 @@
-#!/usr/bin/env python3
-"""生成一张 1024x1024 的占位应用图标 PNG（仅用标准库，无第三方依赖）。
-
-用途：让 `tauri build` 在缺少品牌图标时也能出包。正式发布请用品牌图标替换：
-  pnpm -C packages/platform/desktop run tauri icon /path/to/brand-icon.png
-"""
-
-from __future__ import annotations
-
+"""Validate brand inputs and Tauri output. No placeholder fallback."""
+import hashlib
+from pathlib import Path
 import struct
 import sys
-import zlib
 
-W = H = 1024
+root = Path(__file__).resolve().parents[1] / "packages/platform/desktop"
+icons = root / "src-tauri/icons"
+def require(ok, reason):
+    if not ok:
+        raise SystemExit("Brand check failed: " + reason)
 
-
-def pixel(x: int, y: int) -> tuple[int, int, int, int]:
-    u = x / (W - 1)
-    v = y / (H - 1)
-    # 品牌色渐变：蓝 → 紫
-    r = int(0x4C + (0x7C - 0x4C) * (0.5 * u + 0.5 * v))
-    g = int(0x9A + (0x5C - 0x9A) * u)
-    b = int(0xFF - 0x20 * v)
-    # 一条柔和对角高光
-    d = abs((u + v) - 1.0)
-    lift = int(40 * max(0.0, 1.0 - d * 1.6))
-    return (min(255, r + lift), min(255, g + lift), min(255, b + lift), 255)
-
-
-def chunk(typ: bytes, data: bytes) -> bytes:
-    body = typ + data
-    return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
-
-
-def main() -> int:
-    out = sys.argv[1] if len(sys.argv) > 1 else "app-icon.png"
-    raw = bytearray()
-    for y in range(H):
-        raw.append(0)  # 每行 filter 类型 0
-        for x in range(W):
-            raw += bytes(pixel(x, y))
-    sig = b"\x89PNG\r\n\x1a\n"
-    ihdr = struct.pack(">IIBBBBB", W, H, 8, 6, 0, 0, 0)  # 8-bit RGBA
-    png = sig + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b"")
-    with open(out, "wb") as fh:
-        fh.write(png)
-    print(f"已生成占位图标：{out}")
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+def check():
+    for name, expected in {
+        "cheersai-master.png": "525ed2c70832849d125ff859cbdc4900639726588ccb816b6152e9fd11b3b79d",
+        "cheersai-logo.png": "2a56efa82fcb95bc3ddda5185fcceaa47f31a419a6154d8fdaba8aeb112c8a33",
+    }.items():
+        require(hashlib.sha256((root/"src/assets"/name).read_bytes()).hexdigest()==expected,name)
+    if "--check" not in sys.argv:
+        return
+    for file in ("icon.icns","icon.png","128x128@2x.png","32x32.png","128x128.png"):
+        require((icons/file).stat().st_size > 0, file)
+    data = (icons/"icon.ico").read_bytes()
+    reserved, kind, count = struct.unpack_from("<HHH",data)
+    require((reserved,kind)==(0,1),"invalid ICO")
+    sizes=set()
+    for i in range(count):
+        w,h,_,_,_,bits,length,offset=struct.unpack_from("<BBBBHHII",data,6+16*i)
+        require(w==h and bits==32 and length and offset+length<=len(data),"invalid entry")
+        sizes.add(w or 256)
+    require({16,24,32,48,64,256}<=sizes,"missing sizes")
+    print("CheersAI brand verified",sorted(sizes))
+if __name__=="__main__":
+    check()

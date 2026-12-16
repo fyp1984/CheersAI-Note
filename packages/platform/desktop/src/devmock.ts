@@ -1,4 +1,4 @@
-import archivePrompt from "../../../../skills/better-notes/prompts/meeting.md?raw";
+import topicPrompt from "../../../../skills/topic-notes/prompts/meeting.md?raw";
 import checklistPrompt from "../../../../skills/yitang-checklist-notes/prompts/extractive.md?raw";
 import socraticPrompt from "../../../../skills/socratic-question/prompts/socratic.md?raw";
 import interviewPrompt from "../../../../skills/socratic-question/prompts/interview.md?raw";
@@ -33,6 +33,7 @@ export function installDevMock(): void {
   function requireVault(){
     if(!ready())throw Error("Vault unavailable");
   }
+  const terms=new Set<string>(),pushed=new Set<string>();
   const referenceStore=new Map<string,unknown>();
   // Browser preview owns an isolated, in-memory library. Never fake OS launches.
   const docs=new WeakMap<TreeNode,string>();
@@ -79,7 +80,7 @@ export function installDevMock(): void {
   const originals = [
     ...questionCatalog.builtins.map(skill => ({ ...skill, task: "questions" })),
     { task: "checklist", id: "yitang-checklist-notes", name: "清单体笔记", prompt: checklistPrompt },
-    { task: "notes", id: "better-notes", name: "Better Notes", prompt: archivePrompt },
+    { task: "notes", id: "topic-notes", name: "主题笔记", prompt: topicPrompt },
     { task: "summary", id: "summary", name: "全文摘要", prompt: "根据全文概括核心观点、关键事实、结论与待办，保留不确定性，不补充原文未提及的信息。" },
   ].map(skill => ({ ...skill, builtin: true, modified: false }));
   const skills = [...originals];
@@ -103,7 +104,9 @@ export function installDevMock(): void {
     note_new:a=>create([a.dir,String(a.title)+".md"].filter(Boolean).join("/"),false,"# "+a.title+"\n\n## 原文转写\n\n## 清单体格式化\n\n## AI推荐提问\n\n## 全文内容摘要\n"),
     note_save:a=>{const n=lookup(String(a.path));docs.set(n,String(a.content));n.size=new Blob([String(a.content)]).size;n.modified_ms=Date.now();},
     note_delete:a=>{const n=lookup(String(a.rel));detach(n);},
-    note_rename:a=>{const n=lookup(String(a.rel));const name=String(a.newName);return relocate(n,parent(n.rel),name+(n.is_dir||name.endsWith(".md")?"":".md"));},
+    note_rename:a=>{const n=lookup(String(a.rel));const name=String(a.newName);const plan=a.archive as {target:string;modified_ms:number;size:number}|undefined;
+      if(plan && (plan.modified_ms!==n.modified_ms || plan.size!==n.size))throw Error("笔记已变化，请刷新后重新预览");
+      return relocate(n,parent(plan?.target??n.rel),name+(n.is_dir||name.endsWith(".md")?"":".md"));},
     note_props:a=>{const n=lookup(String(a.rel));return {...n,path:base+n.rel};},
     note_copy_path:a=>navigator.clipboard.writeText((a.absolute?base:"")+lookup(String(a.rel)).rel),
     note_mkdir:a=>create(String(a.dir),true),
@@ -164,7 +167,7 @@ export function installDevMock(): void {
           throw Error("名称和提示词不能为空");
         if (current) {
           const modified = !!original && (original.name !== name || original.prompt !== prompt);
-          skills[index] = { ...current, name, prompt, modified };
+          skills[index] = { ...current, name, prompt, modified };active[task]=current.id;
         } else {
           const newId = crypto.randomUUID();
           skills.push({ task, id: newId, name, prompt, builtin: false, modified: false });
@@ -207,13 +210,18 @@ export function installDevMock(): void {
     replay_master: () => new ArrayBuffer(32000),
     replay_all: () => new ArrayBuffer(32000),
     ai_precheck: () => ({mode:model.mode,model_configured:true,message:""}),
-    vault_add_sensitive_term: requireVault,
+    vault_add_sensitive_term:a=>{terms.add(String(a.term))},
+    local_terms:()=>[Array.from(terms),Array.from(terms).every(t=>pushed.has(t))],
+    remove_term:a=>terms.delete(String(a.term)),
+    vault_terms:a=>{requireVault();const hits=Array.from(pushed).filter(t=>t.includes(String(a.query)));return [hits.length,hits.map(term=>({term,category:"note-global",enabled:true}))]},
+    push_terms:()=>{requireVault();const n=pushed.size;terms.forEach(t=>pushed.add(t));return pushed.size-n},
+    resource_link:desktopOnly,
 
     model_list: () => ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini"],
 
     model_test: () => "可达（HTTP 200）",
     skill_list: () => [
-      { id: "better-notes", name: "Better Notes", version: "1.0.0", format: "markdown", content: notesYaml, source: "builtin" },
+      { id: "better-notes", name: "Better Notes", version: "1.0.1", format: "markdown", content: notesYaml, source: "builtin" },
       { id: "yitang-checklist-notes", name: "清单体笔记", version: "1.0.0", format: "checklist", content: checklistYaml, source: "builtin" },
       { id: "socratic-question", name: "苏格拉底提问", version: "1.0.0", format: "question-list", content: questionsYaml, source: "builtin" },
     ],

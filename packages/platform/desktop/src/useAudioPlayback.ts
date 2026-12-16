@@ -1,93 +1,169 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {useCallback,useLayoutEffect,useRef,useState} from "react";
+import {invoke} from "@tauri-apps/api/core";
+import type {Source} from "./Timeline";
+
+type Track = {path:string; source:Source; rate:number; durationMs:number};
+type Segment = {node:AudioBufferSourceNode; when:number; from:number; to:number};
+type Session = {queue:Segment[]; frame:number; timer?:number};
+const windowMs=5000;
+
+function release({node}:Segment) {
+  node.onended=null;
+  node.stop();
+  node.disconnect();
+  node.buffer?.getChannelData(0).fill(0);
+}
 
 export function useAudioPlayback() {
-  const ctx = useRef<AudioContext | null>(null);
-  const buffer = useRef<AudioBuffer | null>(null);
-  const node = useRef<AudioBufferSourceNode | null>(null);
-  const speed = useRef(1);
-  const raf = useRef(0);
-  const end = useRef<number>();
-  const [playing,setPlaying] = useState(false);
-  const [duration,setDuration] = useState(0);
-  const [position,setPosition] = useState(0);
-  const [error,setError] = useState("");
+  const ctx=useRef<AudioContext|null>(null);
+  const track=useRef<Track>();
+  const speed=useRef(1);
+  const cursor=useRef(0);
+  const end=useRef<number>();
+  const session=useRef<Session>();
+  const [playing,setPlaying]=useState(false);
+  const [duration,setDuration]=useState(0);
+  const [position,setPosition]=useState(0);
+  const [error,setError]=useState("");
 
-  const stop = useCallback(() => {
-    cancelAnimationFrame(raf.current);
-    const src = node.current;
-    if (src) { src.onended = null; src.stop(); src.disconnect(); node.current = null; }
+  const move=useCallback((sec:number)=>{
+    cursor.current=sec;
+    setPosition(sec);
+  },[]);
+  const stop=useCallback(()=>{
+    const run=session.current;
+    if(!run)return;
+    session.current=undefined;
+    clearTimeout(run.timer);
+    cancelAnimationFrame(run.frame);
+    run.queue.forEach(release);
+    run.queue.length=0;
     setPlaying(false);
   },[]);
-  const clear = useCallback(() => {
-    stop(); buffer.current?.getChannelData(0).fill(0); buffer.current = null; end.current = undefined;
-    setDuration(0); setPosition(0); setError("");
-  },[stop]);
-  useEffect(() => () => { stop(); void ctx.current?.close(); ctx.current = null; },[stop]);
+  const clear=useCallback(()=>{
+    stop();
+    track.current=undefined;
+    end.current=undefined;
+    setDuration(0); move(0); setError("");
+  },[move,stop]);
+  useLayoutEffect(()=>()=>{clear(); void ctx.current?.close(); ctx.current=null;},[clear]);
 
-  const load = useCallback(async (raw:ArrayBuffer | number[], rate:number) => {
-    // macOS WebKit may serialize raw Tauri IPC to a plain array of bytes.
-    const pcm=Array.isArray(raw) ? Uint8Array.from(raw).buffer : raw;
+  const load=useCallback((info:Track)=>{
     clear();
-    if (!pcm.byteLength || pcm.byteLength % 2 || !rate) throw new Error("无有效音频，请检查录音设备和文件");
-    const first=!ctx.current;
-    const a = ctx.current ??= new AudioContext();
-    const samples = new Int16Array(pcm);
-    const buf = a.createBuffer(1,samples.length,rate);
-    const ch = buf.getChannelData(0);
-    for (let i=0;i<samples.length;i++) ch[i]=samples[i]/32768;
-    buffer.current=buf;
-    // Prepare WebKit audio output while loading, not in the word-click handler.
-    // A browser that requires user activation must still let the user click Play.
-    if(first||a.state!=="running"){
-      const warm=a.createBufferSource();
-      warm.buffer=a.createBuffer(1,128,a.sampleRate);
-      warm.connect(a.destination);
-      const ready=new Promise<void>(done=>{warm.onended=()=>{warm.disconnect();done();};});
-      warm.start();
-      if(a.state!=="running")void a.resume().catch(()=>undefined);
-      await Promise.race([ready,new Promise<void>(res=>setTimeout(res,750))]);
-      if(buffer.current!==buf)return;
+    if(!(info.rate>0 && info.durationMs>0)){
+      setError("无有效音频，请检查录音设备和文件");
+      return;
     }
-    setDuration(buf.duration);
-    if (!samples.some(v=>v!==0)) setError("此轨全为静音，请检查输入设备或切换音轨");
+    track.current=info;
+    setDuration(info.durationMs/1000);
   },[clear]);
 
-  const playFrom = useCallback((at:number, until?:number) => {
-    const a = ctx.current, buf = buffer.current;
-    if (!a || !buf) return;
+  const begin=useCallback((at:number,until?:number,scrubbing=false)=>{
+    const info=track.current;
+    if(!info)return;
     stop();
-    const from = Math.max(0,at), to = Math.min(until ?? buf.duration,buf.duration);
-    if (!(from < to)) { setError("定位超出当前音轨"); return; }
-    end.current = until;
-    const src = a.createBufferSource();
-    const rate = speed.current;
-    src.buffer=buf; src.playbackRate.value=rate;
-    src.connect(a.destination); node.current=src;
-    src.onended=()=>{
-      if (node.current===src) {
-        cancelAnimationFrame(raf.current); src.disconnect(); node.current=null;
-        end.current=undefined; setPlaying(false); setPosition(to);
-      }
+    const {path,source,rate,durationMs}=info;
+    let next=Math.max(0,Math.round(at*1000));
+    const limit=Math.min(durationMs,Math.round((until??durationMs/1000)*1000));
+    end.current=undefined;
+    if(!(next<limit)){setError("定位超出当前音轨");return;}
+    end.current=until;
+    const run:Session={queue:[],frame:0};
+    session.current=run;
+    const factor=speed.current;
+    move(next/1000); setPlaying(true); setError("");
+
+    const fail=(e:unknown)=>{
+      if(session.current!==run)return;
+      stop(); setError(String(e));
     };
-    const start=a.currentTime;
-    setPosition(from);
-    if(a.state!=="running")void a.resume().catch(e=>{ if(node.current===src){ stop(); setError(String(e)); } });
-    src.start(0,from,to-from);
-    setPlaying(true);
-    const tick=()=>{
-      if (node.current!==src) return;
-      setPosition(Math.min(to,from+(a.currentTime-start)*rate));
-      raf.current=requestAnimationFrame(tick);
+    const start=async()=>{
+      const audio=ctx.current??=new AudioContext();
+      if(audio.state!=="running")await audio.resume();
+      if(session.current!==run)return;
+      const tick=()=>{
+        if(session.current!==run)return;
+        for(const part of run.queue){
+          if(audio.currentTime<part.when)break;
+          move(Math.min(part.to,part.from+(audio.currentTime-part.when)*factor));
+        }
+        run.frame=requestAnimationFrame(tick);
+      };
+      tick();
+
+      // One IPC at a time. Schedule the successor on the audio clock before
+      // onended, which may arrive late when the UI thread is busy.
+      let reading=false;
+      const fill=async()=>{
+        if(reading)return;
+        reading=true;
+        try{
+          while(session.current===run && run.queue.length<2 && next<limit){
+            const startMs=next,endMs=Math.min(limit,next+windowMs);
+            const raw=await invoke<ArrayBuffer|number[]>("replay_audio",{path,source,startMs,endMs});
+            let buffer:AudioBuffer;
+            try{
+              if(session.current!==run)return;
+              const bytes=Array.isArray(raw)?raw.length:raw.byteLength;
+              const count=Math.floor(endMs*rate/1000)-Math.floor(startMs*rate/1000);
+              if(!count || bytes!==count*2)throw Error("无有效音频，请检查录音设备和文件");
+              buffer=audio.createBuffer(1,count,rate);
+              const channel=buffer.getChannelData(0);
+              // WebKit can deliver a plain byte array instead of ArrayBuffer.
+              const pcm=Array.isArray(raw)?Uint8Array.from(raw).buffer:raw;
+              const samples=new Int16Array(pcm);
+              for(let i=0;i<count;i++)channel[i]=samples[i]/32768;
+              if(Array.isArray(raw))samples.fill(0);
+            }finally{
+              if(Array.isArray(raw))raw.fill(0);
+              else new Uint8Array(raw).fill(0);
+            }
+            const node=audio.createBufferSource();
+            node.buffer=buffer;
+            node.playbackRate.value=factor;
+            node.connect(audio.destination);
+            const prev=run.queue.at(-1);
+            const when=Math.max(audio.currentTime,prev?prev.when+(prev.to-prev.from)/factor:0);
+            const part={node,when,from:startMs/1000,to:endMs/1000};
+            node.onended=()=>{
+              if(session.current!==run)return;
+              run.queue.splice(run.queue.indexOf(part),1);
+              release(part);
+              if(!run.queue.length)move(part.to);
+              if(!run.queue.length && next===limit){
+                end.current=undefined;
+                stop();
+              }else void fill();
+            };
+            node.start(when);
+            run.queue.push(part);
+            next=endMs;
+          }
+        }catch(e){fail(e);}
+        finally{reading=false;}
+      };
+      await fill();
     };
-    raf.current=requestAnimationFrame(tick);
-  },[stop]);
-  const toggle=()=>playing ? stop() : playFrom(position>=duration ? 0 : position,end.current);
+    // Stop immediately while dragging, but only read the last requested window.
+    if(scrubbing)run.timer=window.setTimeout(()=>void start().catch(fail),60);
+    else void start().catch(fail);
+  },[move,stop]);
+
+  const playFrom=useCallback((at:number,until?:number)=>begin(at,until),[begin]);
+  const toggle=()=>{
+    if(session.current)stop();
+    else playFrom(cursor.current>=duration?0:cursor.current,end.current);
+  };
   const seek=(sec:number)=>{
     const at=Math.max(0,Math.min(duration,sec));
     end.current=undefined;
-    setPosition(at);
-    if(playing) { if(at===duration) stop(); else playFrom(at); }
+    move(at);
+    if(session.current){if(at===duration)stop();else begin(at,undefined,true);}
   };
-  const setRate=(rate:number)=>{ speed.current=rate; if(playing) playFrom(position,end.current); };
+  const setRate=(rate:number)=>{
+    if(!Number.isFinite(rate)||rate<=0)return;
+    speed.current=rate;
+    if(session.current)playFrom(cursor.current,end.current);
+  };
   return {load,clear,toggle,seek,setRate,playFrom,playing,duration,position,error};
 }

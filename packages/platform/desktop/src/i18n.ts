@@ -227,7 +227,7 @@ const zhToEn: Record<string, string> = {
   "智能笔记":"Generated notes",
   "应用（不迁移旧文件）": "Apply (no migration)",
   "录音目录": "Audio folder",
-  "默认：笔记存储目录/assets": "Default: Note folder/assets",
+  "默认：笔记存储目录/assets/recordings": "Default: Note folder/assets/recordings",
   "录音目录已保存": "Audio folder saved",
   "已切换笔记存储目录：": "Note folder changed: ",
   "已尝试调起 Obsidian": "Tried to open Obsidian",

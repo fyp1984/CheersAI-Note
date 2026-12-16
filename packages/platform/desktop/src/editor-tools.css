@@ -1,0 +1,19 @@
+.note-workspace {display:grid;height:100%;grid-template: auto minmax(0,1fr) / auto minmax(0,1fr);container-type:inline-size}
+.note-workspace .editor-layout {grid-area:2/2;min-width:0}
+.note-tools {grid-column:1/-1;display:flex;gap:4px;align-items:center;padding:4px 10px;overflow:auto;border-bottom:1px solid var(--border);font-size:12px;white-space:nowrap}
+.note-tools button,#note-outline button,.note-selection button {border:0;background:transparent;text-align:left;padding:6px 8px}
+.note-tools button {display:flex;align-items:center;gap:5px}
+.note-tools button:hover,#note-outline button:hover,.note-selection button:hover,.note-tools [aria-expanded=true] {color:var(--accent);background:var(--surface)}
+.note-tools select {max-width:32%;font:inherit;color:inherit;background:var(--bg);border:1px solid var(--border);border-radius:5px;padding:3px}
+#note-outline {grid-area:2/1;width:clamp(116px,23cqw,220px);overflow:auto;border-right:1px solid var(--border);padding:10px 5px;font-size:13px}
+#note-outline button {width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block}
+.note-selection,.note-feedback {position:fixed;z-index:100;padding:8px;border-radius:10px;border:1px solid var(--border);background:var(--bg);box-shadow:0 6px 26px #0002}
+.note-selection {width:230px;display:grid;max-height:95vh;overflow:auto}
+.note-selection textarea {width:100%;height:90px;font:inherit;background:var(--surface);color:inherit}
+.note-selection small {padding:4px 8px;color:var(--muted)}
+.note-feedback {bottom:32px;left:50%;transform:translateX(-50%)}
+.note-workspace .preview-host :is(h1,h2,h3,h4,h5,h6) {font-family:var(--font-body)}
+.outline-hidden{display:none!important}
+.outline-row{display:flex;align-items:center}
+#note-outline .outline-row button:first-child{width:24px;flex:none;color:var(--muted)}
+#note-outline .outline-row button:last-child{min-width:0;flex:1;padding-left:1px}

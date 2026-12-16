@@ -12,7 +12,7 @@ type Task = keyof typeof tasks;
 type Draft = { id?: string; name: string; prompt: string };
 type Skill = Draft & { task: Task; id: string; builtin: boolean; modified: boolean };
 type Catalog = { active: Record<Task, string>; skills: Skill[] };
-const englishNames:Record<string,string>={socratic:"Socratic questions",interview:"In-depth interview",risk:"Risk review",decision:"Decision criteria",summary:"Full summary","better-notes":"Better Notes","yitang-checklist-notes":"Checklist notes"};
+const englishNames:Record<string,string>={socratic:"Socratic questions",interview:"In-depth interview",risk:"Risk review",decision:"Decision criteria",summary:"Full summary","topic-notes":"Topic notes","yitang-checklist-notes":"Checklist notes"};
 const accepts = ".txt,.md,.markdown,.yaml,.yml";
 const limit = 65536;
 
@@ -70,16 +70,52 @@ async function extract(files: File[], en: boolean): Promise<Draft> {
   return { name, prompt: result };
 }
 
+// Keep incomplete edits recoverable while validated changes are written.
+const draftKey = "cheersai.agentSkills.draft.v1";
+type Staged = { task: Task; draft: Draft };
+// A settings tab can remount before the preceding activation finishes.
+let applying: Promise<void> | undefined;
+let fallback: Staged | null | undefined;
+function readDraft(): Staged | undefined {
+  if (fallback !== undefined) return fallback ?? undefined;
+  try {
+    const item = JSON.parse(localStorage.getItem(draftKey) ?? "null");
+    if (item && Object.hasOwn(tasks, item.task) && typeof item.draft?.name === "string"
+      && typeof item.draft.prompt === "string" && (item.draft.id === undefined || typeof item.draft.id === "string"))
+      return item;
+  } catch { /* Storage may be unavailable in private windows. */ }
+}
+
 export function AgentSkills({ en }: { en: boolean }) {
   const t = (zh: string, english: string) => en ? english : zh;
-  const [task, setTask] = useState<Task>("questions");
+  const [initial] = useState(readDraft);
+  const [task, setTask] = useState<Task>(initial?.task ?? "questions");
+  const [staged, setStaged] = useState(!!initial);
+
+  const [volatile, setVolatile] = useState(fallback !== undefined);
   const [data, setData] = useState<Catalog>();
-  const [draft, edit] = useState<Draft>();
+  const [draft, edit] = useState<Draft | undefined>(initial?.draft);
   const [pending, confirm] = useState<{ action: "delete" | "reset"; id: string }>();
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
   const file = useRef<HTMLInputElement>(null);
   const folder = useRef<HTMLInputElement>(null);
+
+  function stage(next?: Draft) {
+    latest.current=next;setError("");progress("");edit(next);
+
+    setStaged(!!next);
+    const item = next ? {task, draft:next} : null;
+    try {
+      if (item) localStorage.setItem(draftKey, JSON.stringify(item));
+      else localStorage.removeItem(draftKey);
+      fallback = undefined;
+      setVolatile(false);
+    } catch {
+      fallback = item;
+      setVolatile(true);
+    }
+  }
 
   async function perform(work: () => Promise<void>) {
     setBusy(true);
@@ -89,18 +125,74 @@ export function AgentSkills({ en }: { en: boolean }) {
     finally { setBusy(false); }
   }
   function run(action: "list" | "select" | "save" | "delete" | "reset", args: Partial<Draft> = {}) {
-    return perform(async () => {
+    const work = perform(async () => {
+      if (action === "list" && applying) {
+        await applying;
+        const latest = readDraft();
+        edit(latest?.draft);
+        setStaged(!!latest);
+        setVolatile(fallback !== undefined);
+        if (latest) setTask(latest.task);
+      }
       setData(await invoke<Catalog>("agent_skills", action === "list" ? { action } : { action, task, ...args }));
-      edit(undefined);
+      if (action === "save") stage();
       confirm(undefined);
     });
+    if (action === "save") {
+      applying = work;
+      void work.finally(() => { if (applying === work) applying = undefined; });
+    }
+    return work;
   }
   useEffect(() => { void run("list"); }, []);
   function load(input: HTMLInputElement) {
     const files = Array.from(input.files ?? []);
     input.value = "";
-    if (files.length) void perform(async () => edit(await extract(files, en)));
+    if (files.length) void perform(async () => {
+      const imported=await extract(files,en);
+      if(window.confirm(t("导入后将成为当前技能，请仅使用可信文件。是否导入？","Import and activate this skill? Use trusted files only.")))stage(imported);
+    });
   }
+
+  const saving=useRef(false);
+  const [writing,setWriting]=useState(false);
+  const [status,progress]=useState("");
+  const latest=useRef(draft);
+  latest.current=draft;
+  function persist(d:Draft){
+    if(!d.name.trim()||!d.prompt.trim()||saving.current)return;
+    saving.current=true;setWriting(true);
+    progress(t("正在自动保存…","Saving…"));
+    setError("");
+    const work=(async()=>{
+      try{
+        const next=await invoke<Catalog>("agent_skills",{action:"save",task,...d,name:d.name.trim()});
+        const id=next.active[task];
+        setData(next);
+        const live=latest.current;
+        if(live===d){
+          const saved={...d,id};
+          latest.current=saved;edit(saved);setStaged(false);
+          fallback=undefined;
+          try{localStorage.removeItem(draftKey)}catch{setVolatile(true)}
+          progress(t("已自动保存并启用","Saved and enabled"));
+        }else if(live){
+          const pending={...live,id};
+          latest.current=pending;stage(pending);
+          saving.current=false;persist(pending);
+        }
+      }catch(e){progress("");setError(String(e));}
+    })();
+    applying=work;
+    void work.finally(()=>{if(applying===work){saving.current=false;setWriting(false);applying=undefined}});
+  }
+  useEffect(()=>{
+    if(!draft||!staged||!data||busy||error)return;
+    if(!draft.name.trim()||!draft.prompt.trim()){progress(t("请补全名称和提示词","Complete the name and prompt"));return}
+    const timer=setTimeout(()=>persist(draft),850);
+    return ()=>clearTimeout(timer);
+  },[draft,staged,data,busy,error]);
+  useEffect(()=>()=>{const item=latest.current;if(item&&readDraft()?.task===task&&readDraft()?.draft.prompt===item.prompt)persist(item)},[task]);
 
   return <fieldset className="agent-skills" aria-busy={busy} disabled={busy}>
     <div className="as-tabs" role="group" aria-label={t("任务","Task")}>
@@ -109,20 +201,22 @@ export function AgentSkills({ en }: { en: boolean }) {
           onClick={() => { setTask(key); confirm(undefined); setError(""); }}>{tasks[key][+en]}</button>)}
     </div>
     {error && <div role="alert">{error} {!data && <button type="button" onClick={() => run("list")}>{t("重试","Retry")}</button>}</div>}
+    {volatile && !staged && <small role="alert">{t("无法清除本机旧草稿","Could not clear the previous local draft")}</small>}
     {!data && busy && <span className="muted">{t("加载中…","Loading…")}</span>}
     {draft ? <div className="as-editor">
       <label>{t("技能名称","Skill name")}
-        <input autoFocus value={draft.name} onChange={e => edit({...draft,name:e.target.value})} />
+        <input autoFocus value={draft.name} onChange={e => stage({...draft,name:e.target.value})} />
       </label>
       <label>{t("提示词","Prompt")}
-        <textarea spellCheck={false} value={draft.prompt} onChange={e => edit({...draft,prompt:e.target.value})} />
+        <textarea spellCheck={false} value={draft.prompt} onChange={e => stage({...draft,prompt:e.target.value})} />
       </label>
+      <small role="status">{status||t("填写完整后自动保存并启用","Complete edits save and activate automatically")}</small>
       <div className="as-actions">
-        <button type="button" onClick={() => { edit(undefined); setError(""); }}>{t("取消","Cancel")}</button>
-        <button type="button" className="as-primary" disabled={!draft.name.trim() || !draft.prompt.trim()}
-          onClick={() => run("save",{...draft,name:draft.name.trim()})}>
-          {draft.id ? t("保存并启用","Save and enable") : t("保存并启用","Save and enable")}
-        </button>
+        <button type="button" disabled={writing} onClick={()=>{
+          if(draft.name.trim()&&draft.prompt.trim()&&staged){persist(draft);return}
+          if(staged&&!window.confirm(t("丢弃不完整的草稿？","Discard the incomplete draft?")))return;
+          stage();
+        }}>{t("返回列表","Back to list")}</button>
       </div>
     </div> : data && <>
       {data.skills.filter(s => s.task === task).map(s => {

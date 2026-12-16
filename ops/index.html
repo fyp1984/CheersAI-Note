@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CheersAI Note · 运营后台</title><link rel="stylesheet" href="/app.css">
+<header><strong>CheersAI Note</strong>　运营后台 <button hidden id="logout">退出登录</button></header>
+<main>
+<div role="status" id="msg"></div>
+<form hidden id="login"><small>LOCAL ADMIN</small><h1>管理员登录</h1>
+<p>在仓库根目录运行 <code>python3 ops/server.py login</code> 获取五分钟内有效的一次性登录码。</p>
+<input id="code" aria-label="一次性登录码" type="password" required autocomplete="off" placeholder="一次性登录码"> <button>登录</button></form>
+<div hidden id="panel">
+<h1>使用策略 <small id="status"></small></h1>
+<div class="grid">
+<form id="policy"><label><input id="enabled" type="checkbox"> 启用时长限制</label>
+<p>单位为秒，0 表示无限制。新录音开始时生效，已开始的录音不变。</p>
+<label>访客<input required id="guestSeconds" min="0" type="number"></label>
+<label>已登录默认值<input required id="memberSeconds" min="0" type="number"></label>
+<h3>等级与时长</h3><small>等级以英文字母开头，可用数字、下划线或短横线。已有用户的等级需先移出用户才能删除。</small><div id="tiers"></div><button id="addTier" type="button">添加等级</button>
+<button type="submit">保存策略</button></form>
+<form id="user"><h2>用户与会员</h2>
+<label>SSO sub 或已计算的哈希<input required id="identity" autocomplete="off"></label>
+<label><input id="hashed" type="checkbox"> 输入的是 SHA-256 小写哈希</label>
+<p>原始标识仅在浏览器内计算哈希，区分大小写和空格。</p>
+<label>分配等级<select id="tier"></select></label><button>保存用户</button>
+<div id="users"></div></form></div>
+<h2>变更记录 <small>最近 100 条 · UTC</small></h2><section id="audit"></section>
+</div></main><script src="/app.js"></script></html>

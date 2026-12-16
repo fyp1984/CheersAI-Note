@@ -1,16 +1,15 @@
 //! Offline diarization of a saved note. No plaintext files or audio IPC to the webview.
 use crate::{privacy::PrivacyState, replay};
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
+use std::io::Write;
 use std::{
-    io::Write,
     path::PathBuf,
     process::{Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
 };
-use tauri::{
-    ipc::{InvokeResponseBody, IpcResponse},
-    AppHandle, Manager, State,
-};
+use tauri::{AppHandle, Manager, State};
+#[cfg(test)]
 use zeroize::Zeroizing;
 
 const WORKER: &str = include_str!("../../../../../scripts/diarize_worker.py");
@@ -56,7 +55,18 @@ fn runtime(app: &AppHandle) -> Result<PathBuf, String> {
         .ok_or_else(|| MISSING.to_owned())
 }
 
+#[cfg(test)]
 fn infer(root: PathBuf, rate: u32, pcm: Zeroizing<Vec<u8>>) -> Result<Vec<Segment>, String> {
+    infer_stream(root, rate, pcm.len() as u64 / 2, |pipe| {
+        pipe.write_all(&pcm).map_err(|_| "write".into())
+    })
+}
+fn infer_stream(
+    root: PathBuf,
+    rate: u32,
+    samples: u64,
+    send: impl FnOnce(&mut std::process::ChildStdin) -> Result<(), String>,
+) -> Result<Vec<Segment>, String> {
     let python = if cfg!(windows) {
         "python.exe"
     } else {
@@ -72,7 +82,7 @@ fn infer(root: PathBuf, rate: u32, pcm: Zeroizing<Vec<u8>>) -> Result<Vec<Segmen
         .args(["-I", "-B", "-c", WORKER])
         .arg(root.join("diarize"))
         .arg(rate.to_string())
-        .arg((pcm.len() / 2).to_string())
+        .arg(samples.to_string())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -81,8 +91,7 @@ fn infer(root: PathBuf, rate: u32, pcm: Zeroizing<Vec<u8>>) -> Result<Vec<Segmen
     let sent = child
         .stdin
         .take()
-        .is_some_and(|mut pipe| pipe.write_all(&pcm).is_ok());
-    drop(pcm);
+        .is_some_and(|mut pipe| send(&mut pipe).is_ok());
     let output = child.wait_with_output().map_err(|_| "分轨进程异常")?;
     match output.status.code() {
         Some(0) if sent => {
@@ -109,26 +118,19 @@ pub async fn diarize(
     }
     let job = Job;
     let root = runtime(&app)?;
-    let info = replay::replay_load(app.clone(), privacy.clone(), path.clone())?;
+    let info = replay::replay_load(app.clone(), privacy.clone(), path.clone()).await?;
     let duration = info["durationMs"].as_u64().ok_or("录音时长无效")?;
     if duration > 4 * 3600 * 1000 {
         return Err("录音超过分轨时长上限（4 小时）".into());
     }
     let source = source.unwrap_or_else(|| "mix".to_owned());
     let rate = selected_rate(&info, &source)?;
-    let response =
-        replay::replay_audio(app, privacy, path, Some(source), Some(0), Some(duration)).await?;
-    let InvokeResponseBody::Raw(raw) = response.body().map_err(|_| "读取录音失败")? else {
-        return Err("录音格式无效".into());
-    };
-    let pcm = Zeroizing::new(raw);
-    if pcm.is_empty() || pcm.len() as u64 != duration * rate / 1000 * 2 {
-        return Err("录音长度无效，请重新加载笔记".into());
-    }
+    let index = crate::notes::replay_index(&app, &path)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let _access = access;
         let _job = job;
-        infer(root, rate as u32, pcm)
+        infer_stream(root, rate as u32, duration * rate / 1000, |pipe| {
+            replay::pipe_recording(&index, &access, &source, duration, pipe)
+        })
     })
     .await
     .map_err(|_| "分轨任务异常")?

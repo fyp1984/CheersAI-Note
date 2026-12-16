@@ -216,7 +216,9 @@ pub fn note_new(
         return Err("同名笔记已存在".into());
     }
     let content = format!("---\ntype: meeting\ntitle: {title}\ndate: {date}\nredacted: false\n---\n\n# {title}\n\n## 原文转写\n\n## 清单体格式化\n\n## AI推荐提问\n\n## 全文内容摘要\n");
-    if reject_occupied(&index_for(&path)).is_err() {
+    if reject_occupied(&index_for(&path)).is_err()
+        || reject_occupied(&index_for(&path).with_extension("replay.pending")).is_err()
+    {
         return Err("同名笔记已存在".into());
     }
     new_bytes(&path, content.as_bytes())?;
@@ -242,7 +244,45 @@ pub fn note_open(app: AppHandle, path: String) -> Result<String, String> {
 #[tauri::command]
 pub fn note_save(app: AppHandle, path: String, content: String) -> Result<(), String> {
     let full = resolve(&app, &path)?;
-    fs::write(full, content).map_err(|_| "无法保存".to_string())
+    atomic_document(&full, content.as_bytes())
+        .map_err(|_| "无法保存，请检查权限和剩余空间，原文件已保留".to_string())
+}
+
+fn atomic_document(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let path = if path.is_symlink() {
+        path.canonicalize()?
+    } else {
+        path.to_owned()
+    };
+    let mut tmp =
+        tempfile::NamedTempFile::new_in(path.parent().ok_or(std::io::ErrorKind::InvalidInput)?)?;
+    if let Ok(meta) = path.metadata() {
+        if !meta.is_file() || meta.permissions().readonly() {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        tmp.as_file().set_permissions(meta.permissions())?;
+    }
+    tmp.write_all(data)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path).map_err(|e| e.error)?;
+    Ok(())
+}
+
+#[test]
+fn failed_replacement_preserves_document() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("会议.md");
+    atomic_document(&path, b"first").unwrap();
+    atomic_document(&path, b"second").unwrap();
+    let mut perms = path.metadata().unwrap().permissions();
+    let old = perms.clone();
+    perms.set_readonly(true);
+    fs::set_permissions(&path, perms).unwrap();
+    assert!(atomic_document(&path, b"bad").is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"second");
+    fs::set_permissions(&path, old).unwrap();
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
 }
 
 /// 删除 = 移到废纸篓（可恢复，macOS 用 Trash 目录；其他平台移动到 .trash）。
@@ -268,10 +308,68 @@ pub fn note_delete(app: AppHandle, rel: String) -> Result<(), String> {
     relocate(&app, &target, &dst)
 }
 
+#[derive(Deserialize)]
+pub struct ArchivePreview {
+    target: String,
+    modified_ms: u64,
+    size: u64,
+}
+
+fn archive_destination(
+    root: &Path,
+    src: &Path,
+    name: &str,
+    preview: &ArchivePreview,
+) -> Result<PathBuf, String> {
+    let dst = tree_path(root, &preview.target)?;
+    if !src.is_file()
+        || src.extension().and_then(|ext| ext.to_str()) != Some("md")
+        || mtime(src) != preview.modified_ms
+        || fs::metadata(src).map_err(|_| "无法读取属性")?.len() != preview.size
+    {
+        return Err("笔记已变化，请刷新后重新预览".into());
+    }
+    if !name.ends_with(".md")
+        || name.len() <= 3
+        || name.chars().count() > 83
+        || dst.file_name().and_then(|n| n.to_str()) != Some(name)
+        || preview.target.split('/').count() > 9
+        || preview.target.split('/').any(|part| {
+            part.eq_ignore_ascii_case("assets")
+                || part.ends_with([' ', '.'])
+                || part.contains([':', '*', '?', '"', '<', '>', '|'])
+                || part.chars().any(char::is_control)
+        })
+        || !dst.parent().is_some_and(|dir| dir.is_dir())
+    {
+        return Err("非法路径".into());
+    }
+    reject_occupied(&dst).map_err(|_| "目标已存在同名项")?;
+    Ok(dst)
+}
+
 #[tauri::command]
-pub fn note_rename(app: AppHandle, rel: String, new_name: String) -> Result<String, String> {
+pub fn note_rename(
+    app: AppHandle,
+    rel: String,
+    new_name: String,
+    archive: Option<ArchivePreview>,
+) -> Result<String, String> {
     let root = ensure_vault(&app)?;
     let src = tree_path(&root, &rel)?;
+    if let Some(preview) = archive {
+        if rel.contains(':') || rel.split('/').any(|part| part.eq_ignore_ascii_case("assets")) {
+            return Err("非法路径".into());
+        }
+        let dst = archive_destination(&root, &src, &new_name, &preview)?;
+        for key in [&rel, &preview.target] {
+            if reject_occupied(&draft_path(&app, key)?).is_err() {
+                return Err("请先处理源路径或目标路径的未保存草稿".into());
+            }
+        }
+        relocate(&app, &src, &dst)?;
+        return Ok(preview.target);
+    }
     if !src.exists() {
         return Err("文件不存在".into());
     }
@@ -349,6 +447,12 @@ fn move_with_recording(src: &Path, dst: &Path) -> std::io::Result<()> {
     let old = index_for(src);
     let new = index_for(dst);
     reject_occupied(&new)?;
+    reject_occupied(&new.with_extension("replay.pending"))?;
+    if old.with_extension("replay.pending").try_exists()? {
+        return Err(std::io::Error::other(
+            "请先打开笔记恢复未完成录音，再移动或删除",
+        ));
+    }
     let exists = old.try_exists()?;
     fs::rename(src, dst)?;
     if exists {
@@ -389,14 +493,12 @@ fn draft_path(app: &AppHandle, key: &str) -> Result<PathBuf, String> {
 #[tauri::command]
 pub fn draft_save(app: AppHandle, key: String, content: String) -> Result<(), String> {
     let p = draft_path(&app, &key)?;
-    let tmp = p.with_extension("json.tmp");
-    let payload = serde_json::json!({ "key": key, "content": content, "ts": now_ms() });
-    fs::write(
-        &tmp,
-        serde_json::to_vec(&payload).map_err(|_| "序列化失败".to_string())?,
+    let payload = serde_json::json!({"key":key,"content":content,"ts":now_ms()});
+    atomic_document(
+        &p,
+        &serde_json::to_vec(&payload).map_err(|_| "无法编码草稿")?,
     )
-    .map_err(|_| "写草稿失败".to_string())?;
-    fs::rename(&tmp, &p).map_err(|_| "草稿落盘失败".to_string())
+    .map_err(|_| "草稿落盘失败".into())
 }
 
 #[tauri::command]
@@ -661,7 +763,7 @@ pub fn note_open_obsidian(app: AppHandle, rel: String) -> Result<Option<String>,
     if !p.is_file() {
         return Err("无法打开".into());
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         let config = app
             .path()
@@ -673,14 +775,17 @@ pub fn note_open_obsidian(app: AppHandle, rel: String) -> Result<Option<String>,
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
         if !registered_vault(&registry, &p.canonicalize().map_err(|_| "非法路径")?) {
+            #[cfg(target_os = "windows")]
+            if !crate::settings::dispatch_obsidian("obsidian://open")? {
+                return Err("请先安装 Obsidian".into());
+            }
             return Ok(Some(ensure_vault(&app)?.display().to_string()));
         }
     }
     let uri = obsidian_uri(&p)?;
-    if launch(uri.as_ref(), false).is_ok() {
+    if crate::settings::dispatch_obsidian(&uri)? {
         return Ok(None);
     }
-    launch("https://obsidian.md/download".as_ref(), false)?;
     Err("请先安装 Obsidian".into())
 }
 #[tauri::command]
@@ -717,6 +822,12 @@ pub fn model_list(endpoint: String, api_key: Option<String>) -> Result<Vec<Strin
         .timeout(std::time::Duration::from_secs(10))
         .build();
     let mut req = agent.get(&models_url);
+    let endpoint_key = if base.ends_with("/v1") {
+        format!("{base}/chat/completions")
+    } else {
+        base.to_string()
+    };
+    let api_key = api_key.or_else(|| crate::settings::model_key_read(&endpoint_key));
     if let Some(k) = api_key.as_deref() {
         if !k.is_empty() {
             req = req.set("Authorization", &format!("Bearer {k}"));
@@ -875,6 +986,43 @@ mod tree_tests {
     use super::*;
 
     #[test]
+    fn archive_checks_preview_and_moves_recording() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let src = root.join("old.md");
+        fs::write(&src, "note").unwrap();
+        fs::write(index_for(&src), "audio").unwrap();
+        fs::create_dir(root.join("project")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("project"), root.join("alias")).unwrap();
+        let mut plan = ArchivePreview {
+            target: "project/260101-test.md".into(),
+            modified_ms: mtime(&src),
+            size: 4,
+        };
+        let name = "260101-test.md";
+        let dst = archive_destination(root, &src, name, &plan).unwrap();
+        assert!(!dst.exists());
+        plan.size += 1;
+        assert!(archive_destination(root, &src, name, &plan).is_err());
+        plan.size -= 1;
+        assert!(archive_destination(root, &src, "other.md", &plan).is_err());
+        fs::write(&dst, "existing").unwrap();
+        assert!(archive_destination(root, &src, name, &plan).is_err());
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "existing");
+        for dir in ["..", "assets", ".hidden", "alias", "missing", "/tmp", "x:y"] {
+            plan.target = format!("{dir}/{name}");
+            assert!(archive_destination(root, &src, name, &plan).is_err());
+        }
+        plan.target = "project/260102-test.md".into();
+        let dst = archive_destination(root, &src, "260102-test.md", &plan).unwrap();
+        move_with_recording(&src, &dst).unwrap();
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "note");
+        assert_eq!(fs::read_to_string(index_for(&dst)).unwrap(), "audio");
+        assert!(!src.exists());
+    }
+
+    #[test]
     fn tree_rejects_paths_outside_visible_tree_and_existing_targets() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
@@ -921,6 +1069,16 @@ mod tree_tests {
         let json = serde_json::json!({"vaults":{"id":{"path":root.join("vault")}}});
         assert!(registered_vault(&json, &root.join("vault/sub/a.md")));
         assert!(!registered_vault(&json, &root.join("vault2/a.md")));
+    }
+
+    #[test]
+    fn obsidian_windows_path_round_trip() {
+        let path = r"C:\Users\张三\My Notes\A+B & #1%.md";
+        let uri = obsidian_uri(Path::new(path)).unwrap();
+        assert!(uri.starts_with("obsidian://open?path=C%3A%5C"));
+        let url = tauri::Url::parse(&uri).unwrap();
+        assert_eq!(url.query_pairs().count(), 1);
+        assert_eq!(url.query_pairs().next().unwrap().1, path);
     }
 
     #[test]

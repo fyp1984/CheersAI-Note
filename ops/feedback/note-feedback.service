@@ -1,0 +1,21 @@
+[Unit]
+Description=CheersAI Note feedback queue
+After=network-online.target
+
+[Service]
+DynamicUser=yes
+StateDirectory=note-feedback
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/bin/python3 -I /opt/note-feedback/server.py
+Restart=on-failure
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ProtectKernelTunables=true
+ProtectControlGroups=true
+
+[Install]
+WantedBy=multi-user.target

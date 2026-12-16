@@ -72,6 +72,7 @@ pub fn send<'a>(
         directory,
         api_key,
         None,
+        false,
         uuid::Uuid::new_v4(),
     )
 }
@@ -85,6 +86,7 @@ pub fn send_tagged<'a>(
     directory: &Path,
     api_key: Option<&str>,
     skill: Option<&str>,
+    grounded: bool,
     request: uuid::Uuid,
 ) -> Result<String, String> {
     if cfg.model.mode == ModelMode::Online && cfg.model.provider == "lan-ollama" {
@@ -110,6 +112,7 @@ pub fn send_tagged<'a>(
                 api_key,
                 skill,
                 Some(&cfg.model.provider),
+                grounded,
                 request,
             )
             .map_err(|e| match e {

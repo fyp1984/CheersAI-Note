@@ -33,7 +33,7 @@ Markdown 笔记（包括写入笔记的转写文本）、草稿和另存的 WAV 
 你可以在本机管理笔记、录音和导出文件。删除笔记会将其移入笔记库的 .trash 目录。导出的 WAV 和其他应用创建的副本需要单独管理。
 
 ## 六、联系我们
-如有问题或建议，请通过项目仓库反馈，避免在公开反馈中附上敏感内容。
+在「帮助与反馈」点击提交后，反馈文字和随机编号通过 HTTPS 发往 CheersAI 服务，由服务端转交 103456686@qq.com。服务端邮件队列最长保留 7 天，投递成功后清空队列正文。请勿填写密钥、个人信息或笔记原文。也可自行复制反馈或使用微信。
 `;
 
 export const PRIVACY_FULL_EN = `
@@ -55,5 +55,5 @@ When you use an online model for tasks such as generating checklists or summarie
 You can manage notes, recordings and exports on your device. Deleting a note moves it to the .trash folder in your vault. Manage exported WAV files and copies made by other apps separately.
 
 ## 6. Contact
-Please send questions or suggestions through the project repository. Keep sensitive content out of public reports.
+Submitting sends your text and a random ID over HTTPS to CheersAI for email delivery to 103456686@qq.com. The queue keeps submissions for up to seven days and clears message text after SMTP acceptance. Omit private content.
 `;

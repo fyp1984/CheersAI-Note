@@ -1,0 +1,52 @@
+.settings-group .settings-help {
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.settings-group .settings-help > :is(button, summary) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 12px;
+  background: transparent;
+  border: 0;
+  color: var(--accent);
+  font: inherit;
+  font-weight: 600;
+  text-align: start;
+  white-space: normal;
+  cursor: pointer;
+}
+.settings-help > summary::-webkit-details-marker { display: none; }
+.settings-help > :is(button, summary)::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+.settings-help[open] > summary::before,
+.settings-help > [aria-expanded="true"]::before { transform: rotate(45deg); }
+.settings-help > :is(button, summary):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.settings-help dl {
+  display: grid;
+  grid-template-columns: fit-content(32%) 1fr;
+  gap: 6px 12px;
+  margin: 6px 12px 0;
+}
+.settings-help dt { font-weight: 600; }
+.settings-help dd { margin: 0; }
+.settings-help p { margin: 8px 12px; }
+.settings-help ol { margin: 6px 12px 0; padding-inline-start: 1.5em; }
+.settings-help small { display: block; margin: 8px 12px; }

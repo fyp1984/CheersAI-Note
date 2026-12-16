@@ -1,3 +1,4 @@
+import BetterNotes from "./BetterNotes";
 // 文件树（对标 Obsidian）：多级树、拖拽移动文件与目录、内联新建/重命名、完整右键菜单、清理失效。
 import { FilePlus, FolderPlus, ListTree, FoldVertical, Brush, X, FileText, Folder, FolderOpen, LogIn, CircleUserRound, Settings, Search } from "lucide-react";
 import "./navigation.css";
@@ -8,6 +9,7 @@ import { useI18n } from "./i18n";
 export type TreeNode = { name: string; rel: string; is_dir: boolean; children: TreeNode[]; modified_ms: number; size: number };
 type Props = {
   tree: TreeNode[];
+  archiveBusy?: boolean;
   activeRel: string | null;
   onOpen: (rel: string) => void;
   onChanged: () => void;
@@ -51,7 +53,7 @@ const fileErrors: Record<string, string> = {
   "无法打开": "Could not open the file",
 };
 
-export default function FileTree({ tree, activeRel, onOpen, onChanged, onPathChange, blocked, dirty, flash, onClose, onSettings, onLogin, loggedIn, accountName }: Props) {
+export default function FileTree({ archiveBusy, tree, activeRel, onOpen, onChanged, onPathChange, blocked, dirty, flash, onClose, onSettings, onLogin, loggedIn, accountName }: Props) {
   const [query,setQuery]=useState("");
   const { tr, locale } = useI18n();
   const en = locale === "en";
@@ -74,6 +76,7 @@ export default function FileTree({ tree, activeRel, onOpen, onChanged, onPathCha
   const [setup,setSetup]=useState<{root:string;node:TreeNode}|null>(null);
   const [tabs,setTabs]=useState<string[]>([]);
   const busyEdit=useRef(false);
+  const [archive,setArchive]=useState<TreeNode|null>(null);
   const [confirmDel, setConfirmDel] = useState<TreeNode | null>(null);
   const [dragOver, setDragOver] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -381,6 +384,9 @@ export default function FileTree({ tree, activeRel, onOpen, onChanged, onPathCha
             {menu.node.is_dir && <button onClick={() => void act(menu.node!, "new-file")}>{tr("新建笔记")}</button>}
             {menu.node.is_dir && <button onClick={() => void act(menu.node!, "new-folder")}>{tr("新建文件夹")}</button>}
             {!menu.node.is_dir && <button onClick={() => void act(menu.node!, "duplicate")}>{tr("创建副本")}</button>}
+            {!menu.node.is_dir && <button onClick={()=>{setArchive(menu.node);setMenu(null);}}>
+              {en?"Better Notes · Archive…":"Better Notes · 命名与归档…"}
+            </button>}
             <button onClick={() => void act(menu.node!, "rename")}>{tr("重命名")}</button>
             <button onClick={() => void act(menu.node!, "copy-rel")}>{tr("复制相对路径")}</button>
             <button onClick={() => void act(menu.node!, "copy-abs")}>{tr("复制绝对路径")}</button>
@@ -416,6 +422,12 @@ export default function FileTree({ tree, activeRel, onOpen, onChanged, onPathCha
           </dl>
         </div>
       </div>}
+      {archive && <BetterNotes node={archive} tree={tree} en={en} blocked={()=>{
+        if (!archiveBusy) return blockedChange();
+        flash(en?"Wait for audio operations to finish.":"请先结束播放或等待音频操作完成。");
+        return true;
+      }}
+        changed={changed} close={()=>setArchive(null)}/>}
       {confirmDel && (
         <div className="modal" onClick={() => setConfirmDel(null)}>
           <div className="modal-box prompt-box" role="dialog" aria-describedby="delete-description" aria-label={tr("删除")} onKeyDown={e=>{if(e.key==="Escape"){setConfirmDel(null);focusNode(current);}}} onClick={(e) => e.stopPropagation()}>

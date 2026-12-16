@@ -522,7 +522,7 @@ fn random() -> String {
     }
     B64.encode(data)
 }
-fn open_browser(url: &Url) -> Res<()> {
+pub(crate) fn open_browser(url: &Url) -> Res<()> {
     #[cfg(target_os = "macos")]
     let result = std::process::Command::new("/usr/bin/open")
         .arg(url.as_str())
@@ -1004,4 +1004,24 @@ mod tests {
         service.join().unwrap();
         println!("PASS discovery, TCP callback, code exchange, userinfo, redacted IPC, refresh, reject foreign audience");
     }
+}
+
+// Unknown/expired state never gets classified as a guest.
+pub(crate) fn policy_identity(app: &AppHandle) -> Result<Option<String>, ()> {
+    let auth = app.state::<Auth>();
+    let guard = auth.serial.try_lock().map_err(|_| ())?;
+    let account = guard.as_ref().ok_or(())?;
+    if account.kind == "anonymous" {
+        return Ok(None);
+    }
+    if account.kind != "authenticated"
+        || account.subject.is_empty()
+        || account.expires_at.unwrap_or_default() <= time()
+    {
+        return Err(());
+    }
+    Ok(Some(format!(
+        "{:x}",
+        Sha256::digest(account.subject.as_bytes())
+    )))
 }

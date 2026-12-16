@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { punctuate } from "./transcriptPunctuation";
 import { pendingQuestion } from "./questionActions";
 import type { Block, Word } from "./useReplay";
 
 type Event =
+  | { kind:"policypause" }
+  | { kind:"policylimit"; value:number }
   | { kind: "block"; value: Block }
   | { kind: "error"; value: string }
   | { kind: "quality"; value: string }
@@ -14,6 +17,8 @@ export type RecordingState = "idle" | "starting" | "active" | "paused" | "stoppi
 export function useRecording(onTranscript: (text: string) => void) {
   const [state, setState] = useState<RecordingState>("idle");
   const [error, setError] = useState("");
+  const [limit,setLimit]=useState(0);
+  const [autoPaused,setAutoPaused]=useState(false);
   const [quality, setQuality] = useState<string[]>([]);
   const [seconds, setSeconds] = useState(0);
   const timer = useRef<ReturnType<typeof setInterval>>();
@@ -31,17 +36,19 @@ export function useRecording(onTranscript: (text: string) => void) {
   useEffect(() => () => { clearInterval(timer.current); generation.current++; }, []);
   const tick = () => { clearInterval(timer.current); timer.current = setInterval(() => setSeconds(s => s + 1), 1000); };
 
-  const start = useCallback(async (existing: string, source:"mic"|"system"|"mix",mandarin=false) => {
+  const start = useCallback(async (existing: string, source:"mic"|"system"|"mix",mandarin=false,notePath?:string) => {
     if (busy.current) return;
     busy.current = true;
     manual.current = false;
     confirmed.current=existing;
     setSeconds(0);
+    setLimit(0);setAutoPaused(false);
     setState("starting");
     setError("");
     setQuality([]);
     const id = ++generation.current;
     const blocks: Block[] = [];
+    const clips = new Map<string,{block:Block; raw:string}>();
     const partial = new Map<string,string>();
     // Bind manual lines to the last confirmed block by identity. Its index
     // can change when a second speaker finalizes an earlier utterance.
@@ -49,18 +56,20 @@ export function useRecording(onTranscript: (text: string) => void) {
     let displayed=false;
     const newline=existing.includes("\r\n")?"\r\n":"\n";
     const prefix=existing+(existing.endsWith("\n")?"":newline);
-    const flush = () => {
-      const rows=[...(questions.get(undefined)??[])];
-      for(const b of blocks){
-        rows.push(b.text);
-        const after=questions.get(b);
-        if(after)rows.push(...after);
+    const flush = (changed=true) => {
+      if(changed){
+        const rows=[...(questions.get(undefined)??[])];
+        for(const b of blocks){
+          rows.push(b.text);
+          const after=questions.get(b);
+          if(after)rows.push(...after);
+        }
+        confirmed.current=rows.length?prefix+rows.join(newline)+newline:existing;
       }
-      confirmed.current=rows.length?prefix+rows.join(newline)+newline:existing;
       const interim=Array.from(partial.values()).filter(Boolean);
-      if(!displayed && !rows.length && !interim.length)return;
+      if(!displayed && confirmed.current===existing && !interim.length)return;
       displayed=true;
-      onTranscript(interim.length?(rows.length?confirmed.current:prefix)+interim.join(newline)+newline:confirmed.current);
+      onTranscript(interim.length?(confirmed.current===existing?prefix:confirmed.current)+interim.join(newline)+newline:confirmed.current);
     };
     insert.current=question=>{
       const anchor=blocks.at(-1);
@@ -79,6 +88,11 @@ export function useRecording(onTranscript: (text: string) => void) {
       finished.current = new Promise(resolve => {
         channel.onmessage = e => {
           if (generation.current !== id || ended) return;
+          if(e.kind==="policylimit"){setLimit(e.value);return;}
+          if(e.kind==="policypause"){
+            if(!manual.current){clearInterval(timer.current);setAutoPaused(true);setState("paused");}
+            return;
+          }
           if (e.kind === "quality") {
             setQuality(prev => prev.includes(e.value) ? prev : [...prev, e.value]);
             return;
@@ -88,26 +102,48 @@ export function useRecording(onTranscript: (text: string) => void) {
             ended = true;
             clearInterval(timer.current);
             if (partial.size) setError("录音结束时存在未确认的转写，请核对原音");
-            flush();
             resolve(blocks);
             if (started && !manual.current) setState("interrupted");
             return;
           }
           if (e.kind === "aligned") {
-            const b = blocks.find(b => b.clip_id === e.value.id);
-            if (b) b.words = e.value.words;
+            const clip = clips.get(e.value.id);
+            if (clip) {
+              const {block,raw}=clip;
+              block.words=e.value.words;
+              const text=punctuate(raw,block.words);
+              if(text!==block.text){
+                block.text=text;
+                flush();
+              }
+            }
             return;
           }
           const b = e.value;
-          if (b.finalized) {
-            partial.delete(b.speaker);
-            if (b.text.trim()) blocks.push(b);
-            blocks.sort((a,b) => a.anchor.start_ms - b.anchor.start_ms);
-          } else partial.set(b.speaker,b.text);
+          if (!b.finalized) {
+            const text=punctuate(b.text);
+            if(partial.get(b.speaker)===text)return;
+            if(text)partial.set(b.speaker,text);
+            else partial.delete(b.speaker);
+            flush(false);
+            return;
+          }
+          // Re-delivery of an old clip must not clear a newer hypothesis.
+          // Equal words in different clips are real speech and stay intact.
+          if(b.clip_id && clips.has(b.clip_id))return;
+          partial.delete(b.speaker);
+          if (b.text.trim()) {
+            const block={...b,text:punctuate(b.text,b.words)};
+            if(b.clip_id)clips.set(b.clip_id,{block,raw:b.text});
+            const previous=blocks.at(-1);
+            blocks.push(block);
+            if(previous && previous.anchor.start_ms>b.anchor.start_ms)
+              blocks.sort((a,b) => a.anchor.start_ms - b.anchor.start_ms);
+          }
           flush();
         };
       });
-      await invoke("start_capture", { microphone:source!=="system", systemAudio:source!=="mic", mandarin, consent:true, events:channel });
+      await invoke("start_capture", { notePath,microphone:source!=="system", systemAudio:source!=="mic", mandarin, consent:true, events:channel });
       started=true;
       if(ended && generation.current===id) setState("interrupted");
       if (!ended && generation.current === id) { setSeconds(0); setState("active"); tick(); }
@@ -124,6 +160,7 @@ export function useRecording(onTranscript: (text: string) => void) {
     try {
       await invoke("pause_capture", { paused });
       if (!busy.current || manual.current) return;
+      setAutoPaused(false);
       if (paused) clearInterval(timer.current); else tick();
       setState(paused ? "paused" : "active");
     } catch(e) { setError(String(e)); }
@@ -163,5 +200,5 @@ export function useRecording(onTranscript: (text: string) => void) {
       clearTimeout(timeout);
     }
   };
-  return {insertQuestion,state,error,quality,seconds,confirmed,start,pause:()=>changePause(true),resume:()=>changePause(false),stop};
+  return {limit,autoPaused,insertQuestion,state,error,quality,seconds,confirmed,start,pause:()=>changePause(true),resume:()=>changePause(false),stop};
 }

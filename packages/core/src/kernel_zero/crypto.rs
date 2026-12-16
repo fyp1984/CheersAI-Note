@@ -1,6 +1,6 @@
 use super::PrivacyError;
 use aes_gcm::{
-    aead::{Aead, AeadCore, KeyInit, OsRng, Payload},
+    aead::{Aead, AeadCore, AeadInPlace, KeyInit, OsRng, Payload},
     Aes256Gcm, Nonce,
 };
 use std::{fs, io::Write, path::Path};
@@ -49,21 +49,26 @@ impl CryptoVault {
     }
 
     pub fn read(&self, path: &Path, context: &[u8]) -> Result<Zeroizing<Vec<u8>>, PrivacyError> {
-        let bytes = fs::read(path)?;
+        let mut bytes = Zeroizing::new(fs::read(path)?);
         if !bytes.starts_with(b"CN01") || bytes.len() < 32 {
             return Err(PrivacyError::Crypto);
         }
         let cipher =
             Aes256Gcm::new_from_slice(self.0.as_slice()).map_err(|_| PrivacyError::Crypto)?;
+        let n = bytes.len() - 16;
+        let (prefix, tag) = bytes.split_at_mut(n);
+        let (head, body) = prefix.split_at_mut(16);
         cipher
-            .decrypt(
-                Nonce::from_slice(&bytes[4..16]),
-                Payload {
-                    msg: &bytes[16..],
-                    aad: context,
-                },
+            .decrypt_in_place_detached(
+                Nonce::from_slice(&head[4..]),
+                context,
+                body,
+                aes_gcm::Tag::from_slice(tag),
             )
-            .map(Zeroizing::new)
-            .map_err(|_| PrivacyError::Crypto)
+            .map_err(|_| PrivacyError::Crypto)?;
+        bytes.copy_within(16..n, 0);
+        bytes[n - 16..].fill(0);
+        bytes.truncate(n - 16);
+        Ok(bytes)
     }
 }

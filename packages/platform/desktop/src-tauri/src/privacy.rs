@@ -17,6 +17,7 @@ pub struct PrivacyStatus {
     host: Ipv4Addr,
     port: Option<u16>,
     ready: bool,
+    versioned: bool,
     unlocked: bool,
 }
 fn root(app: &AppHandle) -> Result<PathBuf, String> {
@@ -60,15 +61,18 @@ pub async fn privacy_status(
     let unlocked = state.0.lock().map_err(|_| "锁状态异常")?.is_some();
     let address = address_at(&root(&app)?)?;
     let service = address.map(provider).transpose()?;
-    let ready = tauri::async_runtime::spawn_blocking(move || {
-        probe.unwrap_or(true) && service.is_some_and(|p| p.health().is_ok())
+    let status = tauri::async_runtime::spawn_blocking(move || {
+        service
+            .filter(|_| probe.unwrap_or(true))
+            .and_then(|p| p.dictionary_version().ok())
     })
     .await
     .map_err(|_| "探测失败")?;
     Ok(PrivacyStatus {
         host: address.map_or(Ipv4Addr::LOCALHOST, |a| *a.ip()),
         port: address.map(|a| a.port()),
-        ready,
+        ready: status.is_some(),
+        versioned: matches!(status, Some(Some(_))),
         unlocked,
     })
 }
@@ -112,7 +116,7 @@ fn save_address(dir: &Path, host: Option<&str>, port: Option<u16>) -> Result<(),
     Ok(())
 }
 #[tauri::command]
-pub async fn start_local_vault(app: AppHandle) -> Result<(), String> {
+pub async fn start_local_vault(app: AppHandle) -> Result<bool, String> {
     let dir = root(&app)?;
     let home = app.path().home_dir().map_err(|_| "无法访问用户目录")?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -120,8 +124,9 @@ pub async fn start_local_vault(app: AppHandle) -> Result<(), String> {
             std::thread::spawn(move || {
                 let _ = child.wait();
             });
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     })
     .await
     .map_err(|_| "Vault 启动任务失败")?
@@ -137,6 +142,10 @@ fn start_at(dir: &Path, home: &Path) -> Result<Option<std::process::Child>, Stri
         return Err("Vault 仅可启动 127.0.0.1 本机服务".into());
     }
     let service = provider(address)?;
+    // Reusing an existing runtime must not create a second data directory.
+    if service.health().is_ok() {
+        return Ok(None);
+    }
     let data = dir.join("vault-local");
     fs::create_dir_all(&data).map_err(|_| "Vault 无法创建数据目录")?;
     let lock = fs::OpenOptions::new()
@@ -147,14 +156,17 @@ fn start_at(dir: &Path, home: &Path) -> Result<Option<std::process::Child>, Stri
         .open(data.join("start.lock"))
         .map_err(|_| "Vault 无法打开启动锁")?;
     lock.try_lock_exclusive().map_err(|_| "Vault 正在启动")?;
-    if service.health().is_ok() {
-        return Ok(None);
-    }
     std::net::TcpListener::bind(address).map_err(|_| "Vault 本机端口不可用")?;
+    let bin = if cfg!(windows) {
+        "vault-runtime-api.exe"
+    } else {
+        "vault-runtime-api"
+    };
     let runtime = std::env::current_exe().ok()
-        .and_then(|exe| Some(exe.parent()?.join("vault-runtime-api")))
+        .and_then(|exe| Some(exe.parent()?.join(bin)))
         .filter(|file| file.is_file())
-        .unwrap_or_else(|| home.join("Documents/WorkSpace/CheersAI/subproducts/CheersAI-Vault/apps/vault-runtime-api/target/debug/vault-runtime-api"));
+        .or_else(|| if cfg!(debug_assertions){Some(home.join("Documents/WorkSpace/CheersAI/subproducts/CheersAI-Vault/apps/vault-runtime-api/target/debug").join(bin))}else{None})
+        .ok_or("Vault 本机缺少运行组件")?;
     #[cfg(windows)]
     let runtime = runtime.with_extension("exe");
     if !runtime.is_file() {
@@ -557,7 +569,10 @@ mod tests {
             verify_key(&dir.join("key-check.enc"), &key)?;
             Ok(key)
         };
+        assert!(crate::dictionary::key(&privacy).is_err());
         privacy.1.lock().unwrap().start(dir, open).unwrap();
+        assert!(privacy.0.lock().unwrap().is_none());
+        assert!(crate::dictionary::key(&privacy).is_ok());
         assert!(privacy.recording().is_ok());
         let set = |locked, auto| {
             privacy

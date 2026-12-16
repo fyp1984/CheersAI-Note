@@ -25,8 +25,11 @@ impl OutboundGate<'_> {
     ) -> Result<(RedactedText, Vec<Mapping>, String), PrivacyError> {
         let provider = self.provider.ok_or(PrivacyError::Vault)?;
         let revision = policy(self.directory)?;
+        // Legacy servers do a fresh redaction on every request. No offline reuse.
+        let version = provider.dictionary_version()?;
         let scope = format!(
-            "note-redaction-v1|{}|{}|{}",
+            "note-redaction-v2|{}|{}|{}|{}",
+            version.as_deref().unwrap_or("legacy"),
             provider.cache_scope(),
             revision,
             audit.source_hash
@@ -36,7 +39,7 @@ impl OutboundGate<'_> {
             "{:x}.redacted.cn01",
             Sha256::digest(scope.as_bytes())
         ));
-        if let Ok(bytes) = self.crypto.read(&path, scope.as_bytes()) {
+        if let (Some(_), Ok(bytes)) = (&version, self.crypto.read(&path, scope.as_bytes())) {
             if let Ok(item) = serde_json::from_slice::<Artifact>(&bytes) {
                 if audit
                     .timestamp
@@ -49,7 +52,7 @@ impl OutboundGate<'_> {
                 }
             }
         }
-        let (masked, mapping) = provider.redact(text)?;
+        let (masked, mapping) = provider.redact(text, version.as_deref())?;
         let item = Artifact {
             created: audit.timestamp,
             masked: masked.0,
