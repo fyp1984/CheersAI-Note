@@ -12,3 +12,11 @@ done
 ```
 
 For public.wav use the audio URL and SHA-256 in tests/fixtures/streaming-zh.json. The two diarization fixtures are identified by speakers.sha256. Use only synthetic test notes and a disposable Vault for integration tests. Set QA_URL to the local Vite preview, QA_DIR to an existing evidence directory and UAT_WEBKIT to the local WebKit launcher for rc12.cjs and rc12-import.cjs. The latter expects the four example files under QA_DIR/skill-examples. Copy tests/qa_voice/skill-examples there first.
+
+## Historical results
+
+These reports describe earlier builds and specific speech fixtures. They do not establish accuracy for arbitrary meetings or certify the current release. For the current release, see [rc21](../../docs/RC21.md).
+
+- [Early voice QA, including failures](REPORT.md)
+- [Streaming audio regression](robust.md)
+- [Mandarin recognition and segment timing](realworld.md)
